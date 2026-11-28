@@ -283,6 +283,12 @@ EmpireManager.KNOWLEDGE_WEEKLY = {
     [393] = { key = "skinning", tier = 2917, spell = 471014, treatise = 95136, item = 245828, quests = { 93710, 93711, 93712, 93713, 93714 } }, -- Skinning
     [197] = { key = "tailoring", tier = 2918, spell = 471015, treatise = 95137, item = 245756, quests = { 93696 } }, -- Tailoring
 }
+-- Forever: no weekly Knowledge or Treatises. The keys are base profession skill lines
+-- (Alchemy 171, ...), which classic professions share, so an empty table is what keeps
+-- the grid borders, tooltip lines, Sidecar rows and Treatise hint all off.
+if not EmpireManager.HAS_RETAIL_CONTENT then
+    EmpireManager.KNOWLEDGE_WEEKLY = {}
+end
 
 -- Returns an inline texture string for an expansion icon, cropped to its iconWidth
 function EmpireManager:ExpIconString(expInfo, yOffset)
@@ -572,11 +578,21 @@ function EmpireManager:BuildAboutPanel(parent, opts)
 
     local statDefs = {
         { key = "goldVendored",   label = "Gold from Vendors",       icon = "Interface\\Icons\\INV_Misc_Coin_17", fmt = "gold" },
+        { key = "goldWorldQuests", label = "Gold from World Quests", icon = "Interface\\Icons\\INV_Misc_Coin_02", fmt = "gold", retailOnly = true },
         { key = "itemsVendored",  label = "Items Vendored",          icon = "Interface\\Icons\\INV_Misc_Bag_10",  fmt = "num"  },
         { key = "itemsStashed",   label = "Items Deposited to Bank", icon = "Interface\\Icons\\INV_Misc_Bag_07",  fmt = "num"  },
         { key = "itemsMailed",    label = "Items Mailed",            icon = "Interface\\Icons\\INV_Letter_15",    fmt = "num"  },
         { key = "goldRepaired",   label = "Gold on Repairs",         icon = "Interface\\Icons\\Trade_BlackSmithing", fmt = "gold" },
     }
+
+    -- Forever has no world quests: drop retail-only counters.
+    if not self.HAS_RETAIL_CONTENT then
+        for i = #statDefs, 1, -1 do
+            if statDefs[i].retailOnly then
+                table.remove(statDefs, i)
+            end
+        end
+    end
 
     local STAT_LABEL_X = 12
     local STAT_LABEL_WIDTH = 220
@@ -656,6 +672,8 @@ function EmpireManager:BuildAboutPanel(parent, opts)
         descFs:SetTextColor(1, 1, 1)
         y = y + 18
     end
+
+    y = y + 8
 
     return y
 end
@@ -1110,6 +1128,11 @@ EmpireManager.RESTOCK_ITEMS = {
         246447, 246448, 246449, 265800, 265801, 265803,
     },
 }
+-- Forever: the pool above is Midnight items. Restock still works there, items are
+-- added by drag or itemID; the picker's browse list is just empty.
+if not EmpireManager.HAS_RETAIL_CONTENT then
+    EmpireManager.RESTOCK_ITEMS = {}
+end
 
 -- AH_SECTIONS: Trade Goods (classID 7) subclass -> AH Reagents category label + icon.
 -- Used by the Restock picker's Category filter to group items the way the Auction
@@ -1282,6 +1305,17 @@ EmpireManager.PROF_DISPLAY = {
         g = 0.6,
         b = 0.1,
     },
+    -- Forever only (pruned from the lists on retail, below). Icon is the fileID
+    -- GetProfessionInfo reports for First Aid on Forever.
+    {
+        key = "firstaid",
+        label = "First Aid",
+        category = "secondary",
+        icon = 135966,
+        r = 0.9,
+        g = 0.25,
+        b = 0.25,
+    },
     {
         key = "archaeology",
         label = "Archaeology",
@@ -1383,6 +1417,29 @@ EmpireManager.STORAGE_CATEGORY_DISPLAY = {
         g = 0.3,
         b = 0.3,
     },
+    {
+        -- Forever only (pruned on retail): 0/4 scrolls with a "Requires
+        -- Comprehension" or "Classes: Mage" line, detected in TriageLogic.lua
+        -- (IsMageScroll), subcategory = which of the two.
+        key = "magescrolls",
+        label = "Mage Scrolls",
+        category = "general",
+        icon = 237446,
+        r = 0.25,
+        g = 0.78,
+        b = 0.92,
+    },
+    {
+        -- Forever only (pruned on retail): Waylaid Crates by itemID
+        -- (WAYLAID_CRATE_TYPE), subcategory = crate type.
+        key = "waylaidcrates",
+        label = "Waylaid Crates",
+        category = "general",
+        icon = 236994,
+        r = 0.85,
+        g = 0.65,
+        b = 0.35,
+    },
     -- Collection & Utility
     {
         key = "lumber",
@@ -1480,6 +1537,7 @@ EmpireManager.SUBCATEGORY_DISPLAY = {
             { key = "leatherworking", label = "Leatherworking" },
             { key = "tailoring", label = "Tailoring" },
             { key = "cooking", label = "Cooking" },
+            { key = "firstaid", label = "First Aid" }, -- Forever only (pruned on retail)
         },
     },
     consumables = {
@@ -1490,6 +1548,29 @@ EmpireManager.SUBCATEGORY_DISPLAY = {
             { key = "flasks", label = "Flasks & Elixirs" },
             { key = "food", label = "Food & Drink" },
             { key = "other", label = "Other" },
+        },
+    },
+    -- Forever only (removed on retail). Keys match WAYLAID_CRATE_TYPE values.
+    waylaidcrates = {
+        mode = "multi",
+        anyLabel = "Any Crate",
+        items = {
+            { key = "herbs", label = "Herbs" },
+            { key = "ore", label = "Ore" },
+            { key = "ingots", label = "Ingots" },
+            { key = "textiles", label = "Textiles" },
+            { key = "fabrics", label = "Fabrics" },
+            { key = "curiosities", label = "Curiosities" },
+            { key = "parts", label = "Parts" },
+        },
+    },
+    -- Forever only (removed on retail). Keys match IsMageScroll's return value.
+    magescrolls = {
+        mode = "multi",
+        anyLabel = "Any Scroll",
+        items = {
+            { key = "comprehension", label = "Comprehension" },
+            { key = "consumable", label = "Consumable" },
         },
     },
 }
@@ -1521,6 +1602,7 @@ EmpireManager.RECIPE_SUBCLASS_TO_PROF = {
     [4] = "blacksmithing",
     [5] = "cooking",
     [6] = "alchemy",
+    [7] = "firstaid", -- First Aid manuals; no subcategory offers it on retail
     [8] = "enchanting",
     [10] = "jewelcrafting",
     [11] = "inscription",
@@ -1633,6 +1715,14 @@ EmpireManager.ENUM_PROFESSION_TO_KEY = {
     [14] = "archaeology",
 }
 
+-- Skill line -> profession key, checked before the Enum.Profession lookup. For
+-- professions the enum route does not cover: First Aid (skill line 129, measured
+-- on Forever) is not mapped from Enum.Profession 0, because an unresolvable line
+-- could also report 0 and would then show as First Aid.
+EmpireManager.PROF_KEY_BY_SKILL_LINE = {
+    [129] = "firstaid",
+}
+
 -- Resolves a stored `entry.professions` row to its PROF_DISPLAY info, WITHOUT
 -- depending on the client language.
 --
@@ -1647,6 +1737,10 @@ function EmpireManager:ProfInfoFromEntryProf(prof)
         return nil
     end
     local slid = prof.skillLineID
+    local lineKey = slid and self.PROF_KEY_BY_SKILL_LINE[slid]
+    if lineKey and self.PROF_INFO_BY_KEY[lineKey] then
+        return self.PROF_INFO_BY_KEY[lineKey]
+    end
     if slid and C_TradeSkillUI and C_TradeSkillUI.GetProfessionInfoBySkillLineID then
         local ok, info = pcall(C_TradeSkillUI.GetProfessionInfoBySkillLineID, slid)
         if ok and info and info.profession then
@@ -1663,6 +1757,123 @@ end
 -- Also register non-profession storage categories so display lookups resolve them
 for _, info in ipairs(EmpireManager.STORAGE_CATEGORY_DISPLAY) do
     EmpireManager.PROF_INFO_BY_KEY[info.key] = info
+end
+
+-- WoW Forever: drop entries that have no counterpart in classic content from the
+-- display LISTS (what Sidecar, Roster, Storage and the Wizard iterate). The lookups
+-- built above stay complete, so a label or icon lookup by key never comes back nil.
+--   Professions: Inscription, Jewelcrafting, Archaeology (not in classic).
+--   Role: Zookeeper (battle pets).
+--   Categories: Equipment (Warbound), Lumber, Housing, Pets (battle pets).
+-- The reverse on retail: First Aid (Forever only) is dropped from the lists.
+if not EmpireManager.HAS_RETAIL_CONTENT then
+    local RETAIL_ONLY = {
+        inscription = true,
+        jewelcrafting = true,
+        archaeology = true,
+        zookeeper = true,
+        equipment_boa = true,
+        lumber = true,
+        housing = true,
+        pets = true,
+    }
+    local function prune(list)
+        for i = #list, 1, -1 do
+            if RETAIL_ONLY[list[i].key] then
+                table.remove(list, i)
+            end
+        end
+    end
+    prune(EmpireManager.PROF_DISPLAY)
+    prune(EmpireManager.ROLE_DISPLAY)
+    prune(EmpireManager.STORAGE_CATEGORY_DISPLAY)
+    for _, def in pairs(EmpireManager.SUBCATEGORY_DISPLAY) do
+        prune(def.items)
+    end
+
+    -- Classic scrolls (0/4) go to Consumables. Mage scrolls (0/4 with a
+    -- "Requires Comprehension" line) are caught first as Mage Scrolls.
+    table.insert(EmpireManager.PROF_ITEM_MAP.consumables, { 0, 4 })
+
+    -- Forever-only Consumable subclasses (AH category scan 2026-11-25):
+    -- 0/6 Permanent (armor kits), 0/13 Draughts, 0/14 Devices, 0/15 Temporary.
+    -- None is 0/1, so all land under the "Other" subcategory.
+    for _, sub in ipairs({ 6, 13, 14, 15 }) do
+        table.insert(EmpireManager.PROF_ITEM_MAP.consumables, { 0, sub })
+    end
+
+    -- Waylaid Crates (Consumable 0/8, tradeable): itemID -> crate type, the
+    -- subcategory key. IDs and types measured in-game 2026-11-24 (tooltip scan
+    -- and AH browse). Crates match only the Waylaid Crates category: without
+    -- such a rule they are Keep "No matching Rule", not Consumables.
+    EmpireManager.WAYLAID_CRATE_TYPE = {
+        [248682] = "herbs", -- Apprentice Herbs
+        [248686] = "herbs", -- Journeyman Herbs
+        [248690] = "herbs", -- Earthly Expert Herbs
+        [248691] = "herbs", -- Flowering Expert Herbs
+        [248695] = "herbs", -- Earthly Artisan Herbs
+        [248696] = "herbs", -- Flowering Artisan Herbs
+        [248683] = "ore", -- Apprentice Ore
+        [248687] = "ore", -- Journeyman Ore
+        [248692] = "ore", -- Expert Ore
+        [248697] = "ore", -- Artisan Ore
+        [248703] = "ingots", -- Apprentice Ingots
+        [248706] = "ingots", -- Journeyman Ingots
+        [248709] = "ingots", -- Expert Ingots
+        [248712] = "ingots", -- Artisan Ingots
+        [248684] = "textiles", -- Apprentice Textiles
+        [248688] = "textiles", -- Journeyman Textiles
+        [248693] = "textiles", -- Expert Textiles
+        [248698] = "textiles", -- Artisan Textiles
+        [248702] = "fabrics", -- Apprentice Fabrics
+        [248705] = "fabrics", -- Journeyman Fabrics
+        [248708] = "fabrics", -- Expert Fabrics
+        [248711] = "fabrics", -- Artisan Fabrics
+        [248685] = "curiosities", -- Apprentice Curiosities
+        [248689] = "curiosities", -- Journeyman Curiosities
+        [248694] = "curiosities", -- Expert Curiosities
+        [248699] = "curiosities", -- Artisan Curiosities
+        [248704] = "parts", -- Apprentice Parts
+        [248707] = "parts", -- Journeyman Parts
+        [248710] = "parts", -- Expert Parts
+        [248713] = "parts", -- Artisan Parts
+    }
+    for itemID in pairs(EmpireManager.WAYLAID_CRATE_TYPE) do
+        EmpireManager.PROF_ITEM_OVERRIDES[itemID] = { "waylaidcrates" }
+    end
+
+    -- First Aid anti-venom reagents (itemIDs from memory, not measured). Forever
+    -- only: on retail these old items keep their class-based match.
+    EmpireManager.PROF_ITEM_OVERRIDES[1475] = { "firstaid" } -- Small Venom Sac
+    EmpireManager.PROF_ITEM_OVERRIDES[1288] = { "firstaid" } -- Large Venom Sac
+    EmpireManager.PROF_ITEM_OVERRIDES[19441] = { "firstaid" } -- Huge Venom Sac
+
+    -- Campfire reagents (Trade Goods 7/11, which maps to Alchemy): Cooking items,
+    -- but every character needs them to light a fire, so triage always keeps them
+    -- (TriageLogic.lua) instead of routing them to the cook (user, 2026-11-28).
+    EmpireManager.CAMPFIRE_ITEMS = {
+        [4470] = true, -- Simple Wood
+        [4471] = true, -- Flint and Tinder
+    }
+    for itemID in pairs(EmpireManager.CAMPFIRE_ITEMS) do
+        EmpireManager.PROF_ITEM_OVERRIDES[itemID] = { "cooking" }
+    end
+else
+    -- Retail: hide what only Forever has. First Aid was removed from the game;
+    -- Mage Scrolls (Comprehension) and Waylaid Crates do not exist there.
+    local FOREVER_ONLY = { firstaid = true, magescrolls = true, waylaidcrates = true }
+    EmpireManager.SUBCATEGORY_DISPLAY.waylaidcrates = nil
+    EmpireManager.SUBCATEGORY_DISPLAY.magescrolls = nil
+    local function pruneForeverOnly(list)
+        for i = #list, 1, -1 do
+            if FOREVER_ONLY[list[i].key] then
+                table.remove(list, i)
+            end
+        end
+    end
+    pruneForeverOnly(EmpireManager.PROF_DISPLAY)
+    pruneForeverOnly(EmpireManager.STORAGE_CATEGORY_DISPLAY)
+    pruneForeverOnly(EmpireManager.SUBCATEGORY_DISPLAY.recipes.items)
 end
 
 -------------------------------------------------------------------------------
@@ -1981,6 +2192,60 @@ local RACE_NAMES = {
 EmpireManager.CLASS_NAMES = CLASS_NAMES
 EmpireManager.RACE_NAMES = RACE_NAMES
 
+-- Per-faction display names for a race token both factions share.
+EmpireManager.RACE_FACTION_NAMES = {}
+
+if EmpireManager.IS_FOREVER then
+    -- Skyborne: one token, two races by faction (C_CreatureInfo race 95 and 96, measured).
+    RACE_NAMES.Skyborne = "Skyborne"
+    EmpireManager.RACE_FACTION_NAMES.Skyborne = { Alliance = "High Order Skyborne", Horde = "Windshaper Skyborne" }
+    -- Playable races on Forever (user, 2026-11-28). Drives the Roster > Info zero rows.
+    EmpireManager.FOREVER_RACES = {
+        Human = true,
+        Dwarf = true,
+        NightElf = true,
+        Gnome = true,
+        Orc = true,
+        Scourge = true,
+        Tauren = true,
+        Troll = true,
+        Skyborne = true,
+    }
+    -- Class mounts, mountID -> class. Forever's Mount Journal reports them as
+    -- collected and not hidden on every character (Summon Felsteed on a Druid,
+    -- measured), so the favorite mount list filters them by the character's class.
+    EmpireManager.CLASS_MOUNTS = {
+        [17] = "WARLOCK", -- Summon Felsteed
+        [83] = "WARLOCK", -- Summon Dreadsteed
+        [41] = "PALADIN", -- Summon Warhorse
+        [2923] = "PALADIN", -- Summon Warhorse
+        [84] = "PALADIN", -- Summon Charger
+        [3001] = "PALADIN", -- Summon Forsaken Charger
+    }
+end
+
+-- Display name for a race token, per faction where the token is shared.
+function EmpireManager:RaceLabel(race, faction)
+    local byFaction = self.RACE_FACTION_NAMES[race]
+    return (byFaction and faction and byFaction[faction]) or RACE_NAMES[race] or race
+end
+
+-- Class tokens this client has, as a set. GetClassInfo returns nothing for IDs
+-- the game lacks (Forever: 6, 10, 12, 13 empty, measured), and GetNumClasses is
+-- 9 there, short of Druid (11), so scan at least 1-13. Falls back to CLASS_NAMES.
+function EmpireManager:GetPlayableClasses()
+    local set, any = {}, false
+    local maxID = math.max(GetNumClasses and GetNumClasses() or 0, 13)
+    for id = 1, maxID do
+        local _, token = GetClassInfo(id)
+        if token and token ~= "" then
+            set[token] = true
+            any = true
+        end
+    end
+    return any and set or CLASS_NAMES
+end
+
 -- Inverse of CLASS_NAMES: readable name → engine token (case-insensitive lookup).
 local CLASS_TOKENS = {}
 for token, label in pairs(CLASS_NAMES) do
@@ -2010,6 +2275,16 @@ EmpireManager.CLASS_PRIMARY_ARMOR_TIER = {
     MAGE = 1,
     PRIEST = 1,
     WARLOCK = 1,
+}
+
+-- WoW Forever (classic rules): these classes learn their primary tier at level 40
+-- and wear one tier lower until then (Warrior/Paladin Mail, Hunter/Shaman Leather).
+EmpireManager.FOREVER_TIER_UNLOCK_LEVEL = 40
+EmpireManager.FOREVER_PRE_UNLOCK_ARMOR_TIER = {
+    WARRIOR = 3,
+    PALADIN = 3,
+    HUNTER = 2,
+    SHAMAN = 2,
 }
 
 -- Armor-bearing equipment slots (exclude neck/back/rings/trinkets - those are

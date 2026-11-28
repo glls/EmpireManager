@@ -920,6 +920,11 @@ function EmpireManager:InitTriageTabs(f)
 
     local tabNames = { "Bags", "Bank", "Warband Bank", "Guild Bank" }
     local tabKeys = { "bags", "bank", "warband", "guildbank" }
+    -- No Warband bank (Forever): no Warband Bank tab.
+    if not self.HAS_WARBAND_BANK then
+        table.remove(tabNames, 3)
+        table.remove(tabKeys, 3)
+    end
     f._triageTabIDs = {}
     f._triageTabKeyToID = {}
     for i, name in ipairs(tabNames) do
@@ -1482,8 +1487,9 @@ function EmpireManager:UpdateTriageTabButtons()
         return
     end
 
-    local ids = f._triageTabIDs
-    -- All 4 tabs are always visible. Each is enabled/disabled per context.
+    local ids = f._triageTabKeyToID
+    -- All tabs are always visible (no Warband Bank tab on Forever). Each is
+    -- enabled/disabled per context.
     -- Tab1 = Bags (always enabled)
     -- Tab2 = Bank (char bank - enabled when a regular banker is open)
     -- Tab3 = Warband Bank (enabled when a bank is open)
@@ -1492,7 +1498,7 @@ function EmpireManager:UpdateTriageTabButtons()
     local bankOpen = self.bankIsOpen
     local warbandOnly = bankOpen and self:IsWarbandBankOnly()
     local guildOpen = self.guildBankIsOpen
-    local warbandAccessible = bankOpen
+    local warbandAccessible = bankOpen and self.HAS_WARBAND_BANK
 
     local bankEnabled = bankOpen and not warbandOnly
     local warbandEnabled = warbandAccessible
@@ -1512,20 +1518,22 @@ function EmpireManager:UpdateTriageTabButtons()
         end
     end
 
-    applyTab(ids[1], true, nil)
-    applyTab(ids[2], bankEnabled, "Visit a Banker to view the Bank")
-    applyTab(ids[3], warbandEnabled, "Visit a Banker to view the Warband Bank")
-    applyTab(ids[4], guildEnabled, "Visit a Vault to view the Guild Bank")
+    applyTab(ids.bags, true, nil)
+    applyTab(ids.bank, bankEnabled, "Visit a Banker to view the Bank")
+    if ids.warband then
+        applyTab(ids.warband, warbandEnabled, "Visit a Banker to view the Warband Bank")
+    end
+    applyTab(ids.guildbank, guildEnabled, "Visit a Vault to view the Guild Bank")
     f.TabSystem:Layout()
 
     -- If current tab has become disabled, fall back to bags
     local current = f:GetTab()
     if current then
-        local disabled = (current == ids[2] and not bankEnabled)
-            or (current == ids[3] and not warbandEnabled)
-            or (current == ids[4] and not guildEnabled)
+        local disabled = (current == ids.bank and not bankEnabled)
+            or (ids.warband and current == ids.warband and not warbandEnabled)
+            or (current == ids.guildbank and not guildEnabled)
         if disabled then
-            f:SetTab(ids[1])
+            f:SetTab(ids.bags)
         end
     end
 end
@@ -2081,7 +2089,7 @@ local ACTION_NAME_PREFIXES = { "Mail to ", "Stash in Warband for " }
 function EmpireManager:ResolveRecipientEntry(who, sameRealm)
     local name, realm = who:match("^([^%-]+)%-(.+)$")
     name = name or who
-    local myRealm = self:NormRealm(GetRealmName())
+    local myRealm = self:NormRealm(self:PlayerRealm())
     local wantRealm = realm and self:NormRealm(realm) or (sameRealm and myRealm) or nil
     local found, count = nil, 0
     for guid, e in pairs(self.db.global.registry) do
@@ -2197,7 +2205,7 @@ function EmpireManager:BuildTriageRow(content, y, result, TrackRow, opts)
     -- installs it and OnLeave removes it, so idle rows cost nothing per frame.
     local hoverUpdate
 
-    -- Tooltip on hover - anchored to the right of the triage frame (Auctionator-style)
+    -- Tooltip on hover - anchored to the right of the triage frame, not the cursor,
     -- so the row + cursor stay visible. Falls back to cursor anchor if the frame is gone.
     row:SetScript("OnEnter", function(self)
         self:SetScript("OnUpdate", hoverUpdate)
@@ -4157,7 +4165,7 @@ function EmpireManager:IsGuildBankOpen()
 end
 
 function EmpireManager:IsWarbandBankOnly()
-    if not self.bankIsOpen then
+    if not self.bankIsOpen or not self.HAS_WARBAND_BANK then
         return false
     end
     return C_PlayerInteractionManager
@@ -4178,7 +4186,7 @@ function EmpireManager:CountDepositableStash()
     local bankOpen = self.bankIsOpen
     local warbandOnly = self:IsWarbandBankOnly()
     local guildOpen = self.guildBankIsOpen
-    local warbandAccessible = bankOpen
+    local warbandAccessible = bankOpen and self.HAS_WARBAND_BANK
     local skippedItems = self.triageSkippedItems or {}
     local skippedActions = self.triageSkippedActions or {}
     local count = 0
@@ -4275,13 +4283,13 @@ function EmpireManager:SnapshotOpenBankCapacity()
     local guid = self.playerGUID
     local cap = self.db.global.storageCapacity
 
-    -- Character bank tabs (6-11)
+    -- Character bank tabs (BANK_LAYOUT.charbank)
     if self.bankIsOpen then
         if not cap.charbank[guid] then
             cap.charbank[guid] = {}
         end
-        for tabIdx = 1, 6 do
-            local bag = 5 + tabIdx
+        for tabIdx = 1, self:BankNumTabs("charbank") do
+            local bag = self:BankContainer("charbank", tabIdx)
             local numSlots = C_Container.GetContainerNumSlots(bag)
             if numSlots and numSlots > 0 then
                 local used = 0
@@ -4309,9 +4317,10 @@ function EmpireManager:SnapshotOpenBankCapacity()
             entry.totalBankSlots = totalBank
         end
 
-        -- Warband bank tabs (containers 12-16)
+        -- Warband bank tabs (retail 12-16; none on Forever)
         local warbandIdx = 0
-        for bag = 12, 16 do
+        local wbFirst, wbLast = self:BankRange("warbandbank")
+        for bag = wbFirst, wbLast do
             local numSlots = C_Container.GetContainerNumSlots(bag)
             if numSlots and numSlots > 0 then
                 warbandIdx = warbandIdx + 1
@@ -4329,7 +4338,7 @@ function EmpireManager:SnapshotOpenBankCapacity()
     -- Guild bank tabs
     if self.guildBankIsOpen then
         local guildName, _, _, guildRealm = GetGuildInfo("player")
-        local guildKey = self:GuildKey(guildName, guildRealm or GetRealmName())
+        local guildKey = self:GuildKey(guildName, guildRealm or self:PlayerRealm())
         if guildKey then
             if not cap.guildbank[guildKey] then
                 cap.guildbank[guildKey] = {}
@@ -4460,7 +4469,7 @@ function EmpireManager:BankTriageStashAfterRestack(gen)
     local regularBankOpen = self.bankIsOpen
     local warbandOnly = self:IsWarbandBankOnly()
     local guildBankOpen = self:IsGuildBankOpen()
-    local warbandAccessible = regularBankOpen
+    local warbandAccessible = regularBankOpen and self.HAS_WARBAND_BANK
 
     -- Charbank not accessible when only warband bank is open (Distance Inhibitor)
     if warbandOnly then
@@ -4496,8 +4505,8 @@ function EmpireManager:BankTriageStashAfterRestack(gen)
         return false
     end
     local destHasCapacity = {
-        charbank = regularBankOpen and not warbandOnly and bagsHaveSlots(6, 11),
-        warbandbank = warbandAccessible and bagsHaveSlots(12, 16),
+        charbank = regularBankOpen and not warbandOnly and bagsHaveSlots(self:BankRange("charbank")),
+        warbandbank = warbandAccessible and bagsHaveSlots(self:BankRange("warbandbank")),
         -- Trust guild-bank-open: if it's open at all there's at least one tab.
         guildbank = guildBankOpen,
     }
@@ -4707,10 +4716,8 @@ function EmpireManager:BankTriageStashAfterRestack(gen)
             local tabsByType = {}
             for _, info in pairs(fullTabs) do
                 local tabNum
-                if info.type == "warbandbank" then
-                    tabNum = info.addr - 11
-                elseif info.type == "charbank" then
-                    tabNum = info.addr - 5
+                if info.type == "warbandbank" or info.type == "charbank" then
+                    tabNum = self:BankTabOf(info.type, info.addr)
                 elseif info.type == "guildbank" then
                     tabNum = info.addr
                 end
@@ -5609,14 +5616,16 @@ function EmpireManager:Restack()
             end
             NextGuildTab()
         else
-            -- Restack character bank tabs (6-11), then warband tabs (12-16)
+            -- Restack character bank tabs, then warband tabs (none on Forever)
             local containers = {}
-            for bag = 6, 11 do
+            local charFirst, charLast = self:BankRange("charbank")
+            for bag = charFirst, charLast do
                 if (C_Container.GetContainerNumSlots(bag) or 0) > 0 then
                     containers[#containers + 1] = { ctx = MoveContexts.charbank, addr = bag }
                 end
             end
-            for bag = 12, 16 do
+            local wbFirst, wbLast = self:BankRange("warbandbank")
+            for bag = wbFirst, wbLast do
                 if (C_Container.GetContainerNumSlots(bag) or 0) > 0 then
                     containers[#containers + 1] = { ctx = MoveContexts.warbandbank, addr = bag }
                 end
@@ -7962,6 +7971,9 @@ EmpireManager.GROUPMOVER_ENDPOINTS = {
     { key = "guildbank", label = "Guild Bank" },
     { key = "charbank", label = "Character Bank" },
 }
+if not EmpireManager.HAS_WARBAND_BANK then
+    table.remove(EmpireManager.GROUPMOVER_ENDPOINTS, 2) -- Warband Bank
+end
 
 function EmpireManager:GroupMoverEndpointLabel(key)
     for _, e in ipairs(self.GROUPMOVER_ENDPOINTS) do
@@ -8179,7 +8191,7 @@ function EmpireManager:OpenGroupMoverPicker()
         elseif self.bankIsOpen then
             f._to = "charbank"
         else
-            f._to = "warbandbank"
+            f._to = self.HAS_WARBAND_BANK and "warbandbank" or "charbank"
         end
     end
 

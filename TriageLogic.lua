@@ -213,6 +213,9 @@ MoveContexts.charbank = {
         return C_Container.GetContainerItemInfo(container, slot)
     end,
     GetNumSlots = function(container)
+        if not container then
+            return 0
+        end
         return C_Container.GetContainerNumSlots(container) or 0
     end,
     PickupItem = function(container, slot)
@@ -224,14 +227,16 @@ MoveContexts.charbank = {
     IsItemAllowedInBank = function(_srcBag, _srcSlot)
         return true -- no restrictions for character bank
     end,
+    -- Containers come from BANK_LAYOUT (retail tabs 1-6 = 6-11, Forever 1-9 = 6-14).
+    -- ResolveAddress returns nil for a tab this client doesn't have.
     ResolveAddress = function(tabNum)
-        return 5 + tabNum -- tab 1-6 → container 6-11
+        return EmpireManager:BankContainer("charbank", tabNum)
     end,
     TabRange = function()
-        return 1, 6
+        return 1, EmpireManager:BankNumTabs("charbank")
     end,
     ContainerRange = function()
-        return 6, 11
+        return EmpireManager:BankRange("charbank")
     end,
     needsQueryAfterMove = false,
 }
@@ -243,6 +248,9 @@ MoveContexts.warbandbank = {
         return C_Container.GetContainerItemInfo(container, slot)
     end,
     GetNumSlots = function(container)
+        if not container then
+            return 0
+        end
         return C_Container.GetContainerNumSlots(container) or 0
     end,
     PickupItem = function(container, slot)
@@ -268,14 +276,16 @@ MoveContexts.warbandbank = {
         end
         return true
     end,
+    -- Retail tabs 1-5 = containers 12-16. No Warband bank on Forever: TabRange
+    -- and ContainerRange are empty and ResolveAddress returns nil.
     ResolveAddress = function(tabNum)
-        return 11 + tabNum -- tab 1-5 → container 12-16
+        return EmpireManager:BankContainer("warbandbank", tabNum)
     end,
     TabRange = function()
-        return 1, 5
+        return 1, EmpireManager:BankNumTabs("warbandbank")
     end,
     ContainerRange = function()
-        return 12, 16
+        return EmpireManager:BankRange("warbandbank")
     end,
     needsQueryAfterMove = false,
 }
@@ -373,6 +383,67 @@ local function IsBlockedByLatestOnly(entry, item)
     return not exp or exp < latest
 end
 
+-- WoW Forever: Mage scrolls are Consumable 0/4 with a "Requires Comprehension (N)"
+-- line. Comprehension is a Mage-only secondary skill that GetProfessions() does not
+-- return, so the skill-requirement line is the only marker. Any skill name matches
+-- (locale-safe); generic Classic 0/4 scrolls carry no such line (from memory) and
+-- fall through to Consumables. Pattern built from ITEM_MIN_SKILL ("Requires %s (%d)").
+local MIN_SKILL_PATTERN
+do
+    local s = (ITEM_MIN_SKILL or "Requires %s (%d)"):gsub("%%%d*%$?s", "\1"):gsub("%%%d*%$?d", "\2")
+    s = s:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+    s = s:gsub("\1", ".+"):gsub("\2", "%%d+")
+    MIN_SKILL_PATTERN = "^" .. s .. "$"
+end
+local MAGE_SCROLL_MATCH = { magescrolls = true }
+local mageScrollCache = {} -- itemID -> kind or false (tooltip is the same for every copy)
+
+-- Mage-only scrolls without a Comprehension line (e.g. Scroll of Frog Familiar)
+-- carry "Classes: Mage": ITEM_CLASSES_ALLOWED filled with the class name of
+-- classID 8 (GetClassInfo, localized). Whole-line match, so multi-class lines don't count.
+local MAGE_CLASSES_LINE
+do
+    local mageName = GetClassInfo and GetClassInfo(8)
+    if mageName and mageName ~= "" then
+        MAGE_CLASSES_LINE = (ITEM_CLASSES_ALLOWED or "Classes: %s"):format(mageName)
+    end
+end
+
+-- Returns the Mage Scrolls subcategory key ("comprehension" or "consumable"),
+-- or false when the item is not a Mage scroll.
+local function IsMageScroll(item)
+    if not EmpireManager.IS_FOREVER or not item or item.itemClassID ~= 0 or item.itemSubClassID ~= 4 then
+        return false
+    end
+    local id = item.itemID
+    if not id then
+        return false
+    end
+    local cached = mageScrollCache[id]
+    if cached ~= nil then
+        return cached
+    end
+    local data = C_TooltipInfo and C_TooltipInfo.GetItemByID and C_TooltipInfo.GetItemByID(id)
+    local lines = data and data.lines
+    if not lines or #lines < 2 then
+        return false -- item data not loaded yet: not cached, retried next scan
+    end
+    local kind = false
+    for i = 2, #lines do
+        local text = lines[i].leftText
+        if text then
+            if text:find(MIN_SKILL_PATTERN) then
+                kind = "comprehension"
+                break
+            elseif text == MAGE_CLASSES_LINE then
+                kind = "consumable" -- keep scanning: a Comprehension line wins
+            end
+        end
+    end
+    mageScrollCache[id] = kind
+    return kind
+end
+
 -- Resolve the profession match set for an item: itemID override wins over the
 -- subclass cache. Returns nil when neither matches.
 local function GetProfMatchSet(item)
@@ -382,6 +453,9 @@ local function GetProfMatchSet(item)
     local override = item.itemID and profOverrideCache[item.itemID]
     if override then
         return override
+    end
+    if IsMageScroll(item) then
+        return MAGE_SCROLL_MATCH
     end
     local classID = item.itemClassID
     if not classID or classID < 0 then
@@ -475,6 +549,14 @@ local function MatchesSubcategory(assignment, item)
             return true
         end
         return false
+    elseif prof == "waylaidcrates" then
+        -- WoW Forever: subcategory is the crate type (Herbs, Ore, Ingots...).
+        local crateType = EmpireManager.WAYLAID_CRATE_TYPE and EmpireManager.WAYLAID_CRATE_TYPE[item.itemID]
+        return crateType and HasSubcat(subcats, crateType) or false
+    elseif prof == "magescrolls" then
+        -- WoW Forever: Comprehension scrolls vs Mage-only consumable scrolls.
+        local kind = IsMageScroll(item)
+        return kind and HasSubcat(subcats, kind) or false
     end
 
     return true
@@ -1128,17 +1210,14 @@ local function ScanBankCore(addon, yieldCheck)
             end
         end
     elseif addon.bankIsOpen then
-        local bankRanges = {
-            { type = "charbank", startContainer = 6, endContainer = 11, tabOffset = 5 },
-            { type = "warbandbank", startContainer = 12, endContainer = 16, tabOffset = 11 },
-        }
-        for _, br in ipairs(bankRanges) do
-            for container = br.startContainer, br.endContainer do
+        for _, bankType in ipairs({ "charbank", "warbandbank" }) do
+            local first, last = addon:BankRange(bankType)
+            for container = first, last do
                 local numSlots = C_Container.GetContainerNumSlots(container)
                 if numSlots and numSlots > 0 then
-                    local tabNum = container - br.tabOffset
+                    local tabNum = container - first + 1
                     for slot = 1, numSlots do
-                        ScanContainerBankSlot(items, container, slot, tabNum, br.type)
+                        ScanContainerBankSlot(items, container, slot, tabNum, bankType)
                         if yieldCheck then
                             count = count + 1
                             if count >= BANK_BATCH_SIZE then
@@ -1227,6 +1306,15 @@ local EQUIPLOC_TO_SLOTS = {
     INVTYPE_RANGED = { 16 },
     INVTYPE_RANGEDRIGHT = { 16 },
 }
+-- WoW Forever keeps a separate Ranged slot (INVSLOT_RANGED = 18, CharacterRangedSlot
+-- in its paper doll): bows, guns, crossbows, wands, thrown weapons and relics
+-- (Libram/Idol/Totem) go there, not in the main hand as on retail.
+if EmpireManager.IS_FOREVER then
+    EQUIPLOC_TO_SLOTS.INVTYPE_RANGED = { 18 }
+    EQUIPLOC_TO_SLOTS.INVTYPE_RANGEDRIGHT = { 18 }
+    EQUIPLOC_TO_SLOTS.INVTYPE_THROWN = { 18 }
+    EQUIPLOC_TO_SLOTS.INVTYPE_RELIC = { 18 }
+end
 
 -- ItemID → storage category key (for items that can't be matched by classID/subClassID alone)
 ITEM_CATEGORY_MAP = {
@@ -1315,6 +1403,10 @@ local function FindRecipientBy(addon, isWarbound, predicate)
 
     if sameRealm then
         return "mail", sameRealm.name
+    elseif anyRealm and addon.IS_FOREVER then
+        -- Forever: realms are rulesets (separate megaservers) and there is no
+        -- Warband bank, so a character on another ruleset can't be reached.
+        return nil, nil
     elseif anyRealm then
         if isWarbound then
             return "mail", anyRealm.name .. "-" .. (anyRealm.realm or "")
@@ -1441,6 +1533,23 @@ function EmpireManager:HasArmorTierEquipped(tier)
     return false
 end
 
+-- Armor tiers for a character: the tier it can wear NOW and its final (primary)
+-- tier, or nil for an unknown class. They differ only on Forever below level 40
+-- for Warrior/Paladin/Hunter/Shaman (Utils.lua FOREVER_PRE_UNLOCK_ARMOR_TIER).
+function EmpireManager:ArmorTiers(entry)
+    local class = entry.class or ""
+    local final = self.CLASS_PRIMARY_ARMOR_TIER[class]
+    if not final then
+        return nil
+    end
+    local now = final
+    local pre = self.IS_FOREVER and self.FOREVER_PRE_UNLOCK_ARMOR_TIER[class]
+    if pre and (entry.level or UnitLevel("player") or 0) < self.FOREVER_TIER_UNLOCK_LEVEL then
+        now = pre
+    end
+    return now, final
+end
+
 -- Vendor reason for a soulbound weapon the class can never equip, or nil.
 -- Data: EmpireManager.CLASS_NEVER_USABLE_WEAPON (Utils.lua).
 function EmpireManager:WeaponVendorReason(item, entry)
@@ -1463,6 +1572,9 @@ end
 --                          has its primary-tier proficiency (proficient == true),
 --                          so leveling alts keep the gear they're still wearing.
 --   subclass == primary  → keep.
+-- "primary" is the tier wearable now (ArmorTiers): on Forever below level 40 a
+-- Warrior/Paladin/Hunter/Shaman is one tier lower, and gear of its final tier is
+-- kept for later instead of counted as unusable.
 -- Only the four wearable tiers (subclass 1-4) qualify; misc (0) is excluded.
 -- Data: EmpireManager.CLASS_PRIMARY_ARMOR_TIER (Utils.lua).
 function EmpireManager:ArmorTierVendorReason(item, entry, proficient)
@@ -1488,15 +1600,62 @@ function EmpireManager:ArmorTierVendorReason(item, entry, proficient)
     if not self.ARMOR_TIER_EQUIPLOC[item.itemEquipLoc or ""] then
         return nil
     end
-    local primary = self.CLASS_PRIMARY_ARMOR_TIER[class]
+    local primary, final = self:ArmorTiers(entry)
     if not primary then
         return nil -- unknown class: don't guess
     end
-    if sub > primary then
+    if sub > final then
         return "Unusable armor type"
     end
-    if sub < primary and proficient then
+    if sub > primary then
+        return nil -- Forever below level 40: wearable once the tier unlocks, keep
+    end
+    -- Lighter armor: retail only. On Forever random stats make a lighter piece
+    -- worth wearing (cloth with Strength), so it falls through to the per-slot
+    -- checks, which only compare it against the same armor type (user, 2026-11-28).
+    if sub < primary and proficient and not self.IS_FOREVER then
         return "Off-tier armor (suboptimal)"
+    end
+    return nil
+end
+
+-- Vendor reason when a Common-or-lower item sells for at most the Default Vendor
+-- Threshold (per unit), or nil. Crafting materials (a real profession match),
+-- trade goods, consumables, reagents, recipes and misc items are never flagged.
+-- Only professions (VALID_PROF_KEYS) exempt an item: the Equipment storage
+-- categories also appear in the match set, and counting them kept every piece
+-- of gear out of this rule.
+function EmpireManager:ThresholdVendorReason(item)
+    local threshold = self.db.global.options.defaultVendorThreshold or 0
+    if threshold <= 0 or (item.quality or 0) > 1 or (item.sellPrice or 0) <= 0 then
+        return nil
+    end
+    local classID = item.itemClassID
+    if
+        classID == ITEM_CLASS_TRADEGOODS
+        or classID == 0
+        or classID == 5
+        or classID == 9
+        or classID == ITEM_CLASS_MISC
+    then
+        return nil
+    end
+    -- Profession tools: weapon subclass 14 Miscellaneous (Mining Pick, Blacksmith
+    -- Hammer) and 20 Fishing Pole, as measured in a Forever bag dump.
+    if classID == ITEM_CLASS_WEAPON and (item.itemSubClassID == 14 or item.itemSubClassID == 20) then
+        return nil
+    end
+    local matches = GetProfMatchSet(item)
+    if matches then
+        for key in pairs(matches) do
+            if self.VALID_PROF_KEYS[key] then
+                return nil
+            end
+        end
+    end
+    local perUnit = item.sellPricePerUnit or (item.sellPrice / item.stackCount)
+    if perUnit <= threshold then
+        return "Vendor below threshold (Common)"
     end
     return nil
 end
@@ -1860,6 +2019,19 @@ function EmpireManager:_ClassifyItemInner(item, entry)
         return CAT_KEEP, "Conjured item"
     end
 
+    -- WoW Forever: a Mage keeps Mage scrolls, whatever the storage rule says.
+    -- Reading them raises Comprehension; one above the current skill is kept
+    -- for later.
+    if entry.class == "MAGE" and IsMageScroll(item) then
+        return CAT_KEEP, "Mage scroll"
+    end
+
+    -- WoW Forever: campfire reagents stay on every character (CAMPFIRE_ITEMS).
+    local campfire = EmpireManager.CAMPFIRE_ITEMS
+    if campfire and item.itemID and campfire[item.itemID] then
+        return CAT_KEEP, "Campfire item"
+    end
+
     -- Equipment-token guard: items classed as Consumables (classID 0) that are
     -- really "right-click for a piece of gear" tokens (BfA Unsullied set, etc.).
     -- They carry a "Use:" line AND a "Classes:" restriction, which real
@@ -1955,7 +2127,7 @@ function EmpireManager:_ClassifyItemInner(item, entry)
             -- Vendored regardless of iLvl/ceiling and independent of the Pawn/iLvl
             -- options. The enchanter-DE override still applies.
             do
-                local primaryTier = self.CLASS_PRIMARY_ARMOR_TIER[entry.class or ""]
+                local primaryTier = self:ArmorTiers(entry)
                 local proficient = false
                 if primaryTier then
                     if ctx then
@@ -1985,6 +2157,27 @@ function EmpireManager:_ClassifyItemInner(item, entry)
                 local itemIlvl = C_Item.GetDetailedItemLevelInfo(item.itemLink)
                 if itemIlvl and itemIlvl >= ceiling then
                     return CAT_KEEP, string.format("Above iLvl limit (%d)", ceiling)
+                end
+            end
+            -- Default Vendor Threshold for soulbound Common gear: vendor only when it
+            -- is not an upgrade, i.e. its iLvl is lower than the equipped item in that
+            -- slot. An empty slot or an equal/higher iLvl keeps it: low-level
+            -- characters still wear whites. Without this, soulbound gear stopped at
+            -- Rule D.2b ("Soulbound") and never reached the threshold.
+            if self:ThresholdVendorReason(item) then
+                local loc = item.itemEquipLoc
+                local equippedIlvl
+                if ctx then
+                    if ctx.equippedIlvlCache[loc] == nil then
+                        ctx.equippedIlvlCache[loc] = self:GetEquippedIlvlForSlot(loc) or false
+                    end
+                    equippedIlvl = ctx.equippedIlvlCache[loc] or nil
+                else
+                    equippedIlvl = self:GetEquippedIlvlForSlot(loc)
+                end
+                local itemIlvl = C_Item.GetDetailedItemLevelInfo(item.itemLink)
+                if equippedIlvl and itemIlvl and itemIlvl < equippedIlvl then
+                    return CAT_VENDOR, "Vendor below threshold (lower iLvl)"
                 end
             end
             -- Gear-type guard: only vendor if the player is actually using
@@ -2397,6 +2590,16 @@ function EmpireManager:_ClassifyItemInner(item, entry)
         return CAT_STASH, "All matching destinations are full", nil, true, blockedRules
     end
 
+    -- Vendor threshold: Common-or-lower items at or below the Default Vendor
+    -- Threshold → VENDOR (ThresholdVendorReason). Gray is already caught by D.1;
+    -- green and better are never auto-vendored. Checked before B.4 so a cheap
+    -- white is vendored rather than mailed to the Auctioneer. Storage rules above
+    -- still win. Soulbound gear is handled in D.2a (vendored only if not an upgrade).
+    local thresholdReason = self:ThresholdVendorReason(item)
+    if thresholdReason then
+        return CAT_VENDOR, thresholdReason
+    end
+
     -- Rule B.4: Auctioneer / Disenchant - any unbound BoE item
     -- Covers weapons, armor, recipes, containers, etc. - anything sellable on the AH.
     -- Excludes warbound (account-bound) items - they can't be sold on the AH.
@@ -2463,29 +2666,6 @@ function EmpireManager:_ClassifyItemInner(item, entry)
             elseif auctioneerMethod == "stash" then
                 return CAT_STASH, "Stash in Warband for " .. auctioneerName .. " (AH)", { destType = "warbandbank" }
             end
-        end
-    end
-
-    -- Vendor threshold: white-quality (common) items below per-unit sell price → VENDOR
-    -- Only quality 0-1. Gray already caught by D.1. Green+ never auto-vendored.
-    -- Excluded: items matching any profession in PROF_ITEM_MAP (crafting materials),
-    -- plus trade goods (7), consumables (0), reagents (5), recipes (9).
-    local threshold = self.db.global.options.defaultVendorThreshold or 0
-    local hasProfMatch = GetProfMatchSet(item)
-    if
-        threshold > 0
-        and item.quality <= 1
-        and item.sellPrice > 0
-        and not hasProfMatch
-        and item.itemClassID ~= ITEM_CLASS_TRADEGOODS
-        and item.itemClassID ~= 0
-        and item.itemClassID ~= 5
-        and item.itemClassID ~= 9
-        and item.itemClassID ~= ITEM_CLASS_MISC
-    then
-        local perUnit = item.sellPricePerUnit or (item.sellPrice / item.stackCount)
-        if perUnit <= threshold then
-            return CAT_VENDOR, "Vendor below threshold (Common)"
         end
     end
 
@@ -2581,6 +2761,10 @@ function EmpireManager:GetStorageRouting(assignment, entry, profKey, ruleIndex, 
                 return CAT_ROUTE,
                     "Mail to " .. bankerEntry.name .. " <" .. guildName .. "> (" .. profLabel .. ")",
                     { profKey = profKey, ruleIndex = ruleIndex }
+            elseif self.IS_FOREVER then
+                -- Forever: banker on another ruleset (separate megaserver), no
+                -- Name-Realm mail and no Warband bank to transit through.
+                return CAT_KEEP, "Banker unreachable (" .. profLabel .. ")"
             elseif item.isWarbound then
                 -- Cross-realm warbound (BoA): mailable cross-realm AND cross-faction
                 -- on the same Battle.net account. Mail the banker (Name-Realm form);
@@ -2627,6 +2811,9 @@ function EmpireManager:GetStorageRouting(assignment, entry, profKey, ruleIndex, 
                     return CAT_ROUTE,
                         "Mail to " .. bankerEntry.name .. " (" .. profLabel .. ")",
                         { profKey = profKey, ruleIndex = ruleIndex }
+                elseif self.IS_FOREVER then
+                    -- Forever: banker on another ruleset (separate megaserver).
+                    return CAT_KEEP, "Banker unreachable (" .. profLabel .. ")"
                 elseif item.isWarbound then
                     -- Cross-realm warbound (BoA): can be mailed cross-realm AND
                     -- cross-faction on the same Battle.net account. Address with the

@@ -9,6 +9,128 @@ local EmpireManager = LibStub("AceAddon-3.0"):NewAddon("EmpireManager", "AceCons
 EmpireManager.version = C_AddOns.GetAddOnMetadata("EmpireManager", "Version") or "?"
 EmpireManager.description = C_AddOns.GetAddOnMetadata("EmpireManager", "Notes") or ""
 
+-- Game client. WoW: Forever (internal project "Camelot") is the retail client with
+-- classic-style content: same APIs, but no Warband bank, one megaserver per ruleset,
+-- names with surnames (docs/FOREVER.md). Detected by project ID like TSM, which keeps
+-- working across patches (an interface-number range breaks on renumbering).
+EmpireManager.IS_FOREVER = WOW_PROJECT_CAMELOT ~= nil and WOW_PROJECT_ID == WOW_PROJECT_CAMELOT
+EmpireManager.IS_RETAIL = WOW_PROJECT_ID == WOW_PROJECT_MAINLINE
+
+-- Feature flags, decided once here (Syndicator pattern) instead of scattered client
+-- checks. Forever has no Warband bank and none of the retail-expansion content:
+-- World Quests, weekly Knowledge, Treatise, expansion tiers, Midnight item lists,
+-- battle pets, housing.
+EmpireManager.HAS_WARBAND_BANK = not EmpireManager.IS_FOREVER
+EmpireManager.HAS_RETAIL_CONTENT = not EmpireManager.IS_FOREVER
+
+-- Bank container layout, read once from Enum.BagIndex so neither client's
+-- numbers are hardcoded. Retail: character tabs 1-6 = containers 6-11, Warband
+-- tabs 1-5 = 12-16. Forever: character bank 1-9 = 6-14 (main bank + bank bag
+-- slots) and no Warband bank, although its AccountBankTab_* enums exist (15-23).
+-- Each entry is { first, last, numTabs }; a missing bank type is nil.
+local function BankLayoutFromEnum(prefix, fallbackFirst, fallbackTabs)
+    local bagIndex = Enum and Enum.BagIndex
+    local first = bagIndex and bagIndex[prefix .. 1]
+    if not first then
+        return { first = fallbackFirst, last = fallbackFirst + fallbackTabs - 1, numTabs = fallbackTabs }
+    end
+    local n = 1
+    while bagIndex[prefix .. (n + 1)] do
+        n = n + 1
+    end
+    return { first = first, last = bagIndex[prefix .. n], numTabs = n }
+end
+EmpireManager.BANK_LAYOUT = {
+    charbank = BankLayoutFromEnum("CharacterBankTab_", 6, 6),
+    warbandbank = EmpireManager.HAS_WARBAND_BANK and BankLayoutFromEnum("AccountBankTab_", 12, 5) or nil,
+}
+
+-- First and last container of a bank type. An absent bank type returns 1, 0 so
+-- `for bag = first, last` simply runs zero times.
+function EmpireManager:BankRange(bankType)
+    local b = self.BANK_LAYOUT[bankType]
+    if not b then
+        return 1, 0
+    end
+    return b.first, b.last
+end
+
+-- Number of tabs (Forever: main bank + bank bag slots) of a bank type, 0 if absent.
+function EmpireManager:BankNumTabs(bankType)
+    local b = self.BANK_LAYOUT[bankType]
+    return b and b.numTabs or 0
+end
+
+-- Container ID of tab N of a bank type, nil when the tab or bank type doesn't exist.
+function EmpireManager:BankContainer(bankType, tabNum)
+    local b = self.BANK_LAYOUT[bankType]
+    if not b or not tabNum or tabNum < 1 or tabNum > b.numTabs then
+        return nil
+    end
+    return b.first + tabNum - 1
+end
+
+-- Character identity. Forever has no realms (GetRealmName() is "") and names are
+-- regional "Name Surname" (UnitName returns them as two values). Like Syndicator,
+-- TSM and Questie's AceDB, the name is the full "Name Surname" and the realm is
+-- the ruleset (one megaserver per ruleset; labels as TSM / in game). Retail is
+-- unchanged: UnitName and GetRealmName.
+function EmpireManager:GetRulesetName()
+    local rules = C_GameRules
+    local gameRule = Enum and Enum.GameRule
+    if not (rules and rules.IsGameRuleActive and gameRule) then
+        return ""
+    end
+    local function active(rule)
+        return rule ~= nil and rules.IsGameRuleActive(rule)
+    end
+    local isRP, isPvP = active(gameRule.RPRuleset), active(gameRule.PvPRuleset)
+    if active(gameRule.HardcoreRuleset) then
+        return "Hardcore"
+    elseif isRP and isPvP then
+        return "Roleplay PvP"
+    elseif isRP then
+        return "Roleplay"
+    elseif isPvP then
+        return "PvP"
+    end
+    return "Normal"
+end
+
+function EmpireManager:PlayerName()
+    local name, surname = UnitName("player")
+    if self.IS_FOREVER and surname and surname ~= "" then
+        local sepConsts = Constants and Constants.CharacterNameSeparatorConsts
+        local sep = sepConsts and sepConsts.CHARACTERNAME_SURNAME_SEPARATOR or " "
+        return name .. sep .. surname
+    end
+    return name
+end
+
+function EmpireManager:PlayerRealm()
+    if self.IS_FOREVER then
+        return self:GetRulesetName()
+    end
+    return GetRealmName()
+end
+
+-- Normalized form (no spaces), as GetNormalizedRealmName on retail.
+function EmpireManager:PlayerRealmNormalized()
+    if self.IS_FOREVER then
+        return self:NormRealm(self:GetRulesetName())
+    end
+    return GetNormalizedRealmName()
+end
+
+-- Tab number of a bank container within its bank type, nil when it isn't one.
+function EmpireManager:BankTabOf(bankType, container)
+    local b = self.BANK_LAYOUT[bankType]
+    if not b or not container or container < b.first or container > b.last then
+        return nil
+    end
+    return container - b.first + 1
+end
+
 _G.BINDING_NAME_EMPIREMANAGER_DASHBOARD = "Toggle Dashboard"
 _G.BINDING_NAME_EMPIREMANAGER_TRIAGE = "Toggle Bag Triage"
 _G.BINDING_NAME_EMPIREMANAGER_MOUNT = "Summon Mount"
@@ -29,11 +151,21 @@ EmpireManager.SLASH_COMMANDS = {
     { cmd = "/em cc", desc = "Copy chat text (Chat Copy window)" },
     { cmd = "/em wizard", desc = "Open the Storage Setup Wizard" },
     { cmd = "/em mount", desc = "Summon one of this Character's mounts, or dismount" },
+    { cmd = "/em wq", desc = "Open the World Quests tab", retailOnly = true },
     { cmd = "/em wipe <target>", desc = "|cffff8800Destructive|r: <target> = chars / rules / keeplist / vendorw / restock / all" },
     { cmd = "/em help", desc = "Show all commands in chat" },
 }
 
 -- DB defaults
+-- Forever: drop commands for features that client doesn't have (World Quests).
+if not EmpireManager.HAS_RETAIL_CONTENT then
+    for i = #EmpireManager.SLASH_COMMANDS, 1, -1 do
+        if EmpireManager.SLASH_COMMANDS[i].retailOnly then
+            table.remove(EmpireManager.SLASH_COMMANDS, i)
+        end
+    end
+end
+
 local DB_DEFAULTS = {
     global = {
         registry = {}, -- keyed by UnitGUID("player")
@@ -517,15 +649,18 @@ function EmpireManager:OnInitialize()
         chatMsgsInit
     )
 
-    AddCheckbox(
-        generalCat,
-        "treatiseAssignedOnly",
-        "Assigned Professions Only for Treatise Hint",
-        "The Inscription Artisan's Treatise hint counts a character's profession only when it is assigned "
-            .. "to that character (Artisan or Gatherer). When off, every learned Midnight profession counts.",
-        nil,
-        showHintsInit
-    )
+    -- Treatises are retail (Midnight) only.
+    if self.HAS_RETAIL_CONTENT then
+        AddCheckbox(
+            generalCat,
+            "treatiseAssignedOnly",
+            "Assigned Professions Only for Treatise Hint",
+            "The Inscription Artisan's Treatise hint counts a character's profession only when it is assigned "
+                .. "to that character (Artisan or Gatherer). When off, every learned Midnight profession counts.",
+            nil,
+            showHintsInit
+        )
+    end
 
     -- Always Compare Items (CVar, not stored in our DB)
     do
@@ -549,14 +684,17 @@ function EmpireManager:OnInitialize()
         )
     end
 
-    AddCheckbox(
-        generalCat,
-        "autoTransferGold",
-        "Auto Transfer Gold at Warband Bank",
-        "When you open a Warband Bank, move this character's gold to or from it without asking. "
-            .. "Set the per-character Withdraw/Deposit amounts in the character panel (/em config) > Gold tab. "
-            .. "When off, you are asked to confirm each transfer."
-    )
+    -- Gold auto-transfer needs a Warband bank.
+    if self.HAS_WARBAND_BANK then
+        AddCheckbox(
+            generalCat,
+            "autoTransferGold",
+            "Auto Transfer Gold at Warband Bank",
+            "When you open a Warband Bank, move this character's gold to or from it without asking. "
+                .. "Set the per-character Withdraw/Deposit amounts in the character panel (/em config) > Gold tab. "
+                .. "When off, you are asked to confirm each transfer."
+        )
+    end
 
     AddCheckbox(
         generalCat,
@@ -698,7 +836,8 @@ function EmpireManager:OnInitialize()
         "Keep Above iLvl",
         "Soulbound equippable gear at or above this item level is kept regardless of Pawn/iLvl vendor checks. Set to 0 to disable.",
         0,
-        344,
+        -- Forever: classic gear tops out around iLvl 100 (from memory, not measured).
+        EmpireManager.IS_FOREVER and 100 or 344,
         1,
         function(val)
             if val == 0 then
@@ -722,8 +861,10 @@ function EmpireManager:OnInitialize()
     AddCheckbox(
         triageCat,
         "popupOnBank",
-        "Open on Bank/Warband Open",
-        "Auto-open the triage overlay when opening the Bank or Warband Bank (if deposit items exist)."
+        self.HAS_WARBAND_BANK and "Open on Bank/Warband Open" or "Open on Bank Open",
+        self.HAS_WARBAND_BANK
+                and "Auto-open the triage overlay when opening the Bank or Warband Bank (if deposit items exist)."
+            or "Auto-open the triage overlay when opening the Bank (if deposit items exist)."
     )
 
     AddCheckbox(
@@ -859,8 +1000,8 @@ end
 function EmpireManager:OnEnable()
     local guid = UnitGUID("player")
     self.playerGUID = guid -- cache for event handlers (never changes per session)
-    local name = UnitName("player")
-    local realm = GetRealmName()
+    local name = self:PlayerName() -- Forever: "Name Surname"
+    local realm = self:PlayerRealm() -- Forever: ruleset ("Normal", "PvP", ...)
 
     -- Skip data collection if character is blacklisted
     if self.db.global.charBlacklist[guid] then
@@ -869,6 +1010,54 @@ function EmpireManager:OnEnable()
         )
         return
     end
+
+    -- Register events and apply UI preferences before any snapshot below: a
+    -- snapshot that errors (e.g. an API missing on one client) must not leave the
+    -- addon deaf to bag, bank and mail events for the whole session.
+    -- Lazy trigger events (only the windows we care about)
+    self:RegisterEvent("BAG_UPDATE_DELAYED")
+    self:RegisterEvent("TRADE_SKILL_SHOW")
+    -- Catch profession unlearn (no tradeskill window opens). Also fires on learn,
+    -- level-up, etc., so the handler is throttled.
+    self:RegisterEvent("SKILL_LINES_CHANGED")
+    self:RegisterEvent("BANKFRAME_OPENED")
+    self:RegisterEvent("BANKFRAME_CLOSED")
+    -- Guild bank: GUILDBANKFRAME_OPENED/CLOSED are dead since 10.0.
+    -- Use PLAYER_INTERACTION_MANAGER_FRAME_SHOW/HIDE with type 10 (GuildBanker).
+    self:RegisterEvent("PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
+    self:RegisterEvent("PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    -- Register permanently (like Blizzard's GuildBankFrame does in OnLoad).
+    -- Dynamic registration inside the SHOW handler can miss the event if it fires
+    -- before or during the frame show as part of initial server data load.
+    self:RegisterEvent("GUILDBANK_UPDATE_TABS")
+    self:RegisterEvent("PLAYER_ENTERING_WORLD")
+    self:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+    self:RegisterEvent("PLAYER_LOGOUT")
+    self:RegisterEvent("MERCHANT_SHOW")
+    self:RegisterEvent("MERCHANT_CLOSED")
+    self:RegisterEvent("MAIL_SHOW")
+    self:RegisterEvent("MAIL_CLOSED")
+    self:RegisterEvent("PLAYER_GUILD_UPDATE")
+    self:RegisterEvent("TIME_PLAYED_MSG")
+    self:RegisterEvent("PLAYER_LEVEL_UP")
+    self:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+    self:RegisterEvent("PLAYER_MONEY")
+    -- Catch the initial spec pick on a fresh character (and later respecs);
+    -- OnEnable snapshots spec once, so without this it stays stale until relog.
+    self:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+    -- Weekly Knowledge tracker: quest turn-in/accept, Treatise use and KP spend.
+    self:RegisterEvent("QUEST_TURNED_IN")
+    self:RegisterEvent("QUEST_ACCEPTED")
+    self:RegisterEvent("CURRENCY_DISPLAY_UPDATE")
+
+    -- Request playtime (async → triggers TIME_PLAYED_MSG). Silent variant suppresses
+    -- Blizzard's chat output for our request; user-typed /played still prints normally.
+    self:RequestTimePlayedSilent()
+
+    -- Apply saved clamp preference to any XML frames that already exist
+    self:UpdateClampToScreen()
+    -- Apply saved ESC-to-close preference (registers UISpecialFrames entries)
+    self:UpdateEscBehavior()
 
     -- Ensure this character exists in the global registry.
     -- If an imported stub exists for this name+realm, promote it to the real GUID.
@@ -893,6 +1082,7 @@ function EmpireManager:OnEnable()
     entry.race = select(2, UnitRace("player")) -- "BloodElf", "Orc", etc.
     entry.level = UnitLevel("player")
     entry.gold = GetMoney()
+    self:SnapshotMerchantsFavor()
     local guildName, _, _, guildRealm = GetGuildInfo("player")
     entry.guild = guildName or ""
     -- 4th return of GetGuildInfo is the guild's home realm (normalized, no-space)
@@ -970,51 +1160,6 @@ function EmpireManager:OnEnable()
     -- Per-character settings live on the registry entry (see DB_DEFAULTS); the
     -- Sidecar edits it directly for any character, so there is nothing to sync.
     entry.assignments = entry.assignments or {}
-
-    -- Lazy trigger events (only the windows we care about)
-    self:RegisterEvent("BAG_UPDATE_DELAYED")
-    self:RegisterEvent("TRADE_SKILL_SHOW")
-    -- Catch profession unlearn (no tradeskill window opens). Also fires on learn,
-    -- level-up, etc., so the handler is throttled.
-    self:RegisterEvent("SKILL_LINES_CHANGED")
-    self:RegisterEvent("BANKFRAME_OPENED")
-    self:RegisterEvent("BANKFRAME_CLOSED")
-    -- Guild bank: GUILDBANKFRAME_OPENED/CLOSED are dead since 10.0.
-    -- Use PLAYER_INTERACTION_MANAGER_FRAME_SHOW/HIDE with type 10 (GuildBanker).
-    self:RegisterEvent("PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
-    self:RegisterEvent("PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
-    -- Register permanently (like Blizzard's GuildBankFrame does in OnLoad).
-    -- Dynamic registration inside the SHOW handler can miss the event if it fires
-    -- before or during the frame show as part of initial server data load.
-    self:RegisterEvent("GUILDBANK_UPDATE_TABS")
-    self:RegisterEvent("PLAYER_ENTERING_WORLD")
-    self:RegisterEvent("ZONE_CHANGED_NEW_AREA")
-    self:RegisterEvent("PLAYER_LOGOUT")
-    self:RegisterEvent("MERCHANT_SHOW")
-    self:RegisterEvent("MERCHANT_CLOSED")
-    self:RegisterEvent("MAIL_SHOW")
-    self:RegisterEvent("MAIL_CLOSED")
-    self:RegisterEvent("PLAYER_GUILD_UPDATE")
-    self:RegisterEvent("TIME_PLAYED_MSG")
-    self:RegisterEvent("PLAYER_LEVEL_UP")
-    self:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
-    self:RegisterEvent("PLAYER_MONEY")
-    -- Catch the initial spec pick on a fresh character (and later respecs);
-    -- OnEnable snapshots spec once, so without this it stays stale until relog.
-    self:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
-    -- Weekly Knowledge tracker: quest turn-in/accept, Treatise use and KP spend.
-    self:RegisterEvent("QUEST_TURNED_IN")
-    self:RegisterEvent("QUEST_ACCEPTED")
-    self:RegisterEvent("CURRENCY_DISPLAY_UPDATE")
-
-    -- Request playtime (async → triggers TIME_PLAYED_MSG). Silent variant suppresses
-    -- Blizzard's chat output for our request; user-typed /played still prints normally.
-    self:RequestTimePlayedSilent()
-
-    -- Apply saved clamp preference to any XML frames that already exist
-    self:UpdateClampToScreen()
-    -- Apply saved ESC-to-close preference (registers UISpecialFrames entries)
-    self:UpdateEscBehavior()
 end
 
 function EmpireManager:SlashHandler(input)
@@ -1046,7 +1191,9 @@ function EmpireManager:SlashHandler(input)
     elseif cmd == "options" then
         Settings.OpenToCategory(self.settingsCategoryID)
     elseif cmd == "purge" then
-        local _, charName = self:GetArgs(input, 2)
+        -- Rest of the line, not GetArgs' next word: Forever names have a space
+        -- ("Name Surname" or "Name Surname-Normal").
+        local charName = (input or ""):match("^%s*%S+%s+(.-)%s*$")
         if not charName or charName == "" then
             self:ChatMsg("Usage: /em purge <Name> or <Name-Realm>", true)
             return
@@ -1107,6 +1254,9 @@ function EmpireManager:SlashHandler(input)
             return
         end
         self:_DumpDebug(target)
+    elseif cmd == "wq" and self.HAS_RETAIL_CONTENT then
+        EmpireManagerFrame:Show()
+        self:SelectDashboardTab("wq")
     elseif cmd == "mount" then
         local _, sub = self:GetArgs(input, 2)
         self:MountCommand(sub and sub:lower() or "")
@@ -1331,6 +1481,358 @@ function EmpireManager:PickupMountMacro()
     PickupMacro(index)
 end
 
+-- World Quest Gold tracker (docs/WORLDQUESTS.md). Gold WQs of the current expansion,
+-- scanned on request and shared by all characters (the gold is the same for everyone):
+--   db.global.worldQuests = { time, quests = { [questID] = { title, map, gold, expires } } }
+-- Special Assignments (one per zone, a cache instead of money) are filed under "sa:<title>"
+-- with { sa = true, questID, questMap, x, y } added: locked, they are only a map marker
+-- (area POI, no quest ID); unlocked, a Capstone world quest; done, neither.
+-- Per character, from its own turn-ins and scans:
+--   entry.wq = { week, gold = copper this week, done = { [key] = expires }, locked = { [key] = true } }
+local WQ_CONTINENT = 2537 -- Quel'Thalas (Midnight)
+local WQ_RETRIES = 3 -- reward data loads on request; re-read up to this many times, 2s apart
+local SA_GOLD = 2090 * 10000 -- Special Assignment cache gold, estimated (2089g and 2092g measured)
+
+local function SAKey(title)
+    return "sa:" .. title
+end
+
+local function IsPreyWQ(id)
+    local tag = type(id) == "number" and C_QuestLog.GetQuestTagInfo(id)
+    return tag and tag.worldQuestType == Enum.QuestTagType.Prey
+end
+
+-- This character's WQ record; a new week restarts the gold, expired quests leave `done`.
+function EmpireManager:GetWQState(entry, create)
+    local wq = entry.wq
+    if not wq then
+        if not create then
+            return nil
+        end
+        wq = { week = self:WeekKey(), gold = 0, done = {}, locked = {} }
+        entry.wq = wq
+    end
+    if wq.week ~= self:WeekKey() then
+        wq.week, wq.gold = self:WeekKey(), 0
+    end
+    local now = GetServerTime()
+    for questID, expires in pairs(wq.done) do
+        if expires < now then
+            wq.done[questID] = nil
+        end
+    end
+    return wq
+end
+
+-- Gold earned from world quests this week (copper), 0 for an older week.
+function EmpireManager:GetWQGold(entry)
+    local wq = entry.wq
+    return wq and wq.week == self:WeekKey() and wq.gold or 0
+end
+
+-- QUEST_TURNED_IN for a world quest: its money is exact (measured), and a gold WQ is
+-- remembered as done for this character until it expires. A Special Assignment pays
+-- nothing on turn-in (its cache does, when opened), so it counts the estimate.
+function EmpireManager:RecordWorldQuest(questID, money)
+    local entry = self:GetCurrentEntry()
+    if not entry then
+        return
+    end
+    -- Real quest money only; a Special Assignment's estimate is not counted here.
+    if (money or 0) > 0 then
+        self:IncrementStat("goldWorldQuests", money)
+    end
+    local wq = self:GetWQState(entry, true)
+    local quests = self.db.global.worldQuests and self.db.global.worldQuests.quests or {}
+    local key = questID
+    local tag = C_QuestLog.GetQuestTagInfo(questID)
+    if tag and tag.worldQuestType == Enum.QuestTagType.Capstone then
+        key = nil
+        for k, q in pairs(quests) do
+            if q.sa and q.questID == questID then
+                key = k
+            end
+        end
+        key = key or SAKey(C_TaskQuest.GetQuestInfoByQuestID(questID) or C_QuestLog.GetTitleForQuestID(questID) or "?")
+        money = SA_GOLD
+        if wq.locked then
+            wq.locked[key] = nil
+        end
+    end
+    wq.gold = wq.gold + (money or 0)
+    if (money or 0) > 0 and not IsPreyWQ(questID) then
+        local known = quests[key]
+        local expires = known and known.expires
+            or (GetServerTime() + C_DateAndTime.GetSecondsUntilWeeklyReset())
+        wq.done[key] = expires
+    end
+    if self.RefreshVisibleRows then
+        self:RefreshVisibleRows()
+    end
+end
+
+-- Active gold WQs, expired ones left out. Returns the stored table (read it right away).
+function EmpireManager:GetWorldQuests()
+    local store = self.db.global.worldQuests
+    if not store then
+        return nil
+    end
+    local now = GetServerTime()
+    for questID, q in pairs(store.quests) do
+        if q.expires and q.expires < now then
+            store.quests[questID] = nil
+        end
+    end
+    return store
+end
+
+-- Gold WQs a character can still do, highest gold first, plus their total gold and how
+-- many gold WQs are up. nil below max level or before the first scan.
+function EmpireManager:GetWQLeft(entry)
+    local store = self:GetWorldQuests()
+    if not store or (entry.level or 0) < GetMaxLevelForLatestExpansion() then
+        return nil
+    end
+    local wq = self:GetWQState(entry)
+    local left, gold, total = {}, 0, 0
+    for id, q in pairs(store.quests) do
+        total = total + 1
+        if not (wq and wq.done[id]) then
+            left[#left + 1] = id
+            gold = gold + q.gold
+        end
+    end
+    table.sort(left, function(a, b)
+        return store.quests[a].gold > store.quests[b].gold
+    end)
+    return left, gold, total
+end
+
+-- A WQ's title as text: world boss quests get a skull.
+function EmpireManager:FormatWQTitle(q)
+    return (q.boss and "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_8:14:14|t " or "") .. (q.title or "?")
+end
+
+-- A WQ's gold as text: Special Assignments show their estimate with "~".
+function EmpireManager:FormatWQGold(q)
+    return (q.sa and "~" or "") .. self:FormatGoldOnly(q.gold)
+end
+
+-- True while a Special Assignment is still locked for this character (its last scan).
+function EmpireManager:IsWQLocked(entry, key)
+    local wq = entry.wq
+    return wq and wq.locked and wq.locked[key] or false
+end
+
+-- Compact time left ("2d 11h", "2h 56m", "45m"): red under 1 hour, yellow under 4.
+function EmpireManager:FormatWQTimeLeft(expires)
+    if not expires then
+        return "?"
+    end
+    local left = math.max(expires - GetServerTime(), 0)
+    local text
+    if left >= 86400 then
+        text = string.format("%dd %dh", math.floor(left / 86400), math.floor(left % 86400 / 3600))
+    elseif left >= 3600 then
+        text = string.format("%dh %dm", math.floor(left / 3600), math.floor(left % 3600 / 60))
+    else
+        text = string.format("%dm", math.floor(left / 60))
+    end
+    if left < 3600 then
+        return "|cffff3333" .. text .. "|r"
+    elseif left < 14400 then
+        return "|cffffcc00" .. text .. "|r"
+    end
+    return text
+end
+
+-- A character's WQ tooltip lines: gold earned this week, the gold WQs it can still do
+-- (gold, time left) and the ones it has done.
+function EmpireManager:AddWQTooltipLines(entry)
+    GameTooltip:AddDoubleLine("Earned this week", self:FormatGoldOnly(self:GetWQGold(entry)), 1, 0.82, 0, 1, 1, 1)
+    local left = self:GetWQLeft(entry)
+    if not left then
+        GameTooltip:AddLine(
+            (entry.level or 0) < GetMaxLevelForLatestExpansion() and "Not max level yet."
+                or "No world quests scanned yet. Open the World Quests tab.",
+            1, 1, 1, true
+        )
+        return
+    end
+    local store = self:GetWorldQuests()
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("World Quests Left", 1, 0.82, 0)
+    if #left == 0 then
+        GameTooltip:AddLine("All done", 0, 0.8, 0)
+    end
+    for _, id in ipairs(left) do
+        local q = store.quests[id]
+        GameTooltip:AddDoubleLine(
+            self:FormatWQTitle(q) .. "  " .. self:FormatWQGold(q),
+            self:IsWQLocked(entry, id) and "Locked" or self:FormatWQTimeLeft(q.expires),
+            1, 1, 1, 1, 1, 1
+        )
+    end
+    local wq = self:GetWQState(entry)
+    local doneHeader = false
+    for id, q in pairs(store.quests) do
+        if wq and wq.done[id] then
+            if not doneHeader then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine("Done", 1, 0.82, 0)
+                doneHeader = true
+            end
+            GameTooltip:AddLine(self:FormatWQTitle(q) .. "  " .. self:FormatWQGold(q), 0, 0.8, 0)
+        end
+    end
+end
+
+-- Every world quest of the expansion's zones, once each, filed under its own map
+-- (a zone query also returns neighbour zones' quests). Requests missing reward data.
+-- Special Assignments come back apart, by key: unlocked ones from the quest list,
+-- locked ones from the zone's map markers (both measured in-game).
+local function CollectWorldQuests()
+    local found, sas, missing = {}, {}, 0
+    for _, zone in ipairs(C_Map.GetMapChildrenInfo(WQ_CONTINENT, Enum.UIMapType.Zone, true) or {}) do
+        for _, q in ipairs(C_TaskQuest.GetQuestsOnMap(zone.mapID) or {}) do
+            local id = q.questID
+            if id and not found[id] and C_QuestLog.IsWorldQuest(id) then
+                found[id] = q.mapID or zone.mapID
+                -- Time left can also be missing right after login (seen in-game); world
+                -- boss quests never report it, so they do not hold the scan up.
+                local tag = C_QuestLog.GetQuestTagInfo(id)
+                local isBoss = tag and tag.worldQuestType == Enum.QuestTagType.WorldBoss
+                local minutes = C_TaskQuest.GetQuestTimeLeftMinutes(id)
+                if tag and tag.worldQuestType == Enum.QuestTagType.Prey then
+                    -- Prey WQs are personal and come and go; not a shared weekly chance.
+                    found[id] = nil
+                elseif tag and tag.worldQuestType == Enum.QuestTagType.Capstone then
+                    found[id] = nil
+                    local title = C_TaskQuest.GetQuestInfoByQuestID(id)
+                    if title then
+                        local sa = sas[SAKey(title)] or { title = title }
+                        sa.questID, sa.questMap, sa.minutes = id, q.mapID or zone.mapID, minutes
+                        sas[SAKey(title)] = sa
+                    end
+                    if not (title and minutes) then
+                        missing = missing + 1
+                    end
+                elseif not HaveQuestRewardData(id) or not (isBoss or minutes) then
+                    missing = missing + 1
+                    C_TaskQuest.RequestPreloadRewardData(id)
+                end
+            end
+        end
+        for _, poiID in ipairs(C_AreaPoiInfo.GetAreaPOIForMap(zone.mapID) or {}) do
+            local info = C_AreaPoiInfo.GetAreaPOIInfo(zone.mapID, poiID)
+            local atlas = info and info.atlasName or ""
+            if info and info.name and atlas:find("Capstone", 1, true) and atlas:find("Locked", 1, true) then
+                local sa = sas[SAKey(info.name)] or { title = info.name }
+                sa.locked, sa.map = true, zone.mapID
+                if info.position then
+                    sa.x, sa.y = info.position:GetXY()
+                end
+                sas[SAKey(info.name)] = sa
+            end
+        end
+    end
+    return found, sas, missing
+end
+
+-- Scan the gold WQs and store them. Quests whose reward data never arrived keep their
+-- last known entry. A done WQ is invisible to the character that did it, so a stored
+-- quest that is still up but missing from a max-level character's scan is kept for the
+-- others and marked done for that character; a found one clears its done mark. The
+-- same holds for Special Assignments, which are also marked locked or not.
+-- `onDone(store)` runs when the scan is stored.
+function EmpireManager:ScanWorldQuests(onDone, tries)
+    tries = (tries or 0) + 1
+    local found, sas, missing = CollectWorldQuests()
+    if missing > 0 and tries < WQ_RETRIES then
+        C_Timer.After(2, function()
+            self:ScanWorldQuests(onDone, tries)
+        end)
+        return
+    end
+    local old = self:GetWorldQuests()
+    if not next(found) and not next(sas) then
+        -- Nothing visible at all: treat it as a failed scan, keep the stored list.
+        if onDone then
+            onDone(old or { time = time(), quests = {} })
+        end
+        return
+    end
+    local entry = self:GetCurrentEntry()
+    local wq = entry and UnitLevel("player") >= GetMaxLevelForLatestExpansion() and self:GetWQState(entry, true)
+    local now = GetServerTime()
+    local quests = {}
+    if wq then
+        wq.locked = {}
+    end
+    if old then
+        for id, q in pairs(old.quests) do
+            if not found[id] and not sas[id] and not IsPreyWQ(id) then
+                quests[id] = q
+                if wq then
+                    wq.done[id] = q.expires or (now + C_DateAndTime.GetSecondsUntilWeeklyReset())
+                end
+            end
+        end
+    end
+    for id, mapID in pairs(found) do
+        if wq then
+            wq.done[id] = nil
+        end
+        if HaveQuestRewardData(id) then
+            local money = GetQuestLogRewardMoney(id) or 0
+            if money > 0 then
+                -- World boss quests report no time left; they rotate at the weekly reset.
+                local minutes = C_TaskQuest.GetQuestTimeLeftMinutes(id)
+                local prev = old and old.quests[id]
+                local tag = C_QuestLog.GetQuestTagInfo(id)
+                quests[id] = {
+                    title = C_TaskQuest.GetQuestInfoByQuestID(id),
+                    boss = tag and tag.worldQuestType == Enum.QuestTagType.WorldBoss or nil,
+                    map = mapID,
+                    gold = money,
+                    expires = minutes and (now + minutes * 60) or (prev and prev.expires)
+                        or (now + C_DateAndTime.GetSecondsUntilWeeklyReset()),
+                }
+            end
+        elseif old and old.quests[id] then
+            quests[id] = old.quests[id]
+        end
+    end
+    -- A locked marker has no timer and no quest ID: keep what a character with the
+    -- quest unlocked saw last, and the marker's zone (the quest sits on a sub-map).
+    for key, sa in pairs(sas) do
+        local prev = old and old.quests[key] or {}
+        quests[key] = {
+            sa = true,
+            title = sa.title,
+            gold = SA_GOLD,
+            questID = sa.questID or prev.questID,
+            questMap = sa.questMap or prev.questMap,
+            map = sa.map or prev.map or sa.questMap,
+            x = sa.x or prev.x,
+            y = sa.y or prev.y,
+            expires = sa.minutes and (now + sa.minutes * 60) or prev.expires
+                or (now + C_DateAndTime.GetSecondsUntilWeeklyReset()),
+        }
+        if wq then
+            wq.done[key] = nil
+            wq.locked[key] = sa.locked
+        end
+    end
+    self.db.global.worldQuests = { time = time(), quests = quests }
+    if self.RefreshVisibleRows then
+        self:RefreshVisibleRows()
+    end
+    if onDone then
+        onDone(self.db.global.worldQuests)
+    end
+end
+
 -- Weekly Knowledge tracker (docs/KNOWLEDGE.md). Snapshot of the logged-in character,
 -- stored as entry.kw = { week, time, [baseSkillLine] = { treatise, quest, kp } }.
 function EmpireManager:WeekKey()
@@ -1511,9 +2013,12 @@ local function IsKnowledgeQuest(self, questID)
     return self._kwQuests[questID]
 end
 
-function EmpireManager:QUEST_TURNED_IN(_, questID)
+function EmpireManager:QUEST_TURNED_IN(_, questID, _, money)
     if IsKnowledgeQuest(self, questID) then
         self:QueueKnowledgeSnapshot()
+    end
+    if C_QuestLog.IsWorldQuest(questID) then
+        self:RecordWorldQuest(questID, money)
     end
 end
 
@@ -1523,8 +2028,27 @@ function EmpireManager:QUEST_ACCEPTED(_, questID)
     end
 end
 
-function EmpireManager:CURRENCY_DISPLAY_UPDATE()
+function EmpireManager:CURRENCY_DISPLAY_UPDATE(_, currencyType)
     self:QueueKnowledgeSnapshot()
+    if not currencyType or currencyType == self.MERCHANTS_FAVOR_ID then
+        self:SnapshotMerchantsFavor()
+    end
+end
+
+-- WoW Forever: Merchant's Favor (currency 3402, measured), earned from Waylaid
+-- Crates. Stored per character as entry.merchantsFavor (nil when 0), shown in
+-- the Sidecar Gold tab.
+EmpireManager.MERCHANTS_FAVOR_ID = 3402
+function EmpireManager:SnapshotMerchantsFavor()
+    if not self.IS_FOREVER then
+        return
+    end
+    local entry = self.playerGUID and self.db.global.registry[self.playerGUID]
+    local info = entry and C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo(self.MERCHANTS_FAVOR_ID)
+    local qty = info and info.quantity
+    if qty then
+        entry.merchantsFavor = qty > 0 and qty or nil
+    end
 end
 
 -- Dev helper (`/em inspect`): report every value classification reads for the item
@@ -1755,7 +2279,7 @@ local function FormatDumpLine(addon, r)
     -- explains a keep-vs-vendor split on one itemID (ceiling vs Pawn).
     local ilvl = item.itemLink and C_Item.GetDetailedItemLevelInfo(item.itemLink)
     return string.format(
-        "%s;%s;%d;%d;%d;%d;%s;%s;%d;%s;%s;%s;%s;%s;%s",
+        "%s;%s;%d;%d;%d;%d;%s;%s;%s;%s;%d;%s;%s;%s;%s;%s;%s",
         catLabel,
         displayName,
         count,
@@ -1764,6 +2288,8 @@ local function FormatDumpLine(addon, r)
         subClassID or -1,
         itemEquipLoc ~= "" and itemEquipLoc or "-",
         tostring(ilvl or "-"),
+        tostring(item.quality or "-"),
+        tostring(item.sellPricePerUnit or "-"), -- copper, per unit
         bindType or -1,
         boundStr,
         warStr,
@@ -1777,7 +2303,7 @@ end
 -- Render results into the debug popup. `target` = {label, scan, bankType?}.
 -- Handles bags (sync), char/warband bank (async bank scan), guild bank (async).
 function EmpireManager:_DumpDebug(target)
-    local charName = UnitName("player") or "?"
+    local charName = self:PlayerName() or "?"
     local function render(results, filterFn)
         local filtered = {}
         if filterFn then
@@ -1795,7 +2321,7 @@ function EmpireManager:_DumpDebug(target)
         end
         local lines = {
             string.format("# %s %s dump (%d items)", charName, target.label, #filtered),
-            "category;name;count;itemID;classID;subClassID;equipLoc;ilvl;bindType;bound;warbound;expansion;reagent;prof;action",
+            "category;name;count;itemID;classID;subClassID;equipLoc;ilvl;quality;sell;bindType;bound;warbound;expansion;reagent;prof;action",
         }
         for _, r in ipairs(filtered) do
             lines[#lines + 1] = FormatDumpLine(self, r)
@@ -1996,38 +2522,24 @@ function EmpireManager:_DumpChat()
     -- reallocate the whole buffer per message, up to 10 x 500 times.
     local lines = {}
     local secretLines = 0
-    for i = 1, NUM_CHAT_WINDOWS do
-        local frame = _G["ChatFrame" .. i]
-        if frame and frame:IsVisible() then
-            local numMessages = frame:GetNumMessages() or 0
-            if numMessages > 0 then
-                local startLine = math.max(1, numMessages - CHAT_COPY_MAX_LINES + 1)
-                if #lines > 0 then
-                    -- Name the tab rather than its index, so "Combat Log" reads
-                    -- as itself in the copied text.
-                    local name = frame.name
-                    if not name or name == "" then
-                        name = GetChatWindowInfo(i) or ("Chat Frame " .. i)
-                    end
-                    lines[#lines + 1] = ""
-                    lines[#lines + 1] = "--- " .. name .. " ---"
-                end
-                for n = startLine, numMessages do
-                    -- GetMessageInfo returns message, r, g, b, id - it does not
-                    -- expose the originating chat event, so per-type prefixes
-                    -- ([SAY], [GUILD]) are not recoverable here.
-                    local ok, message = pcall(frame.GetMessageInfo, frame, n)
-                    if ok and IsCopyableText(message) then
-                        if message ~= "" then
-                            lines[#lines + 1] = CleanChatLine(message)
-                        end
-                    elseif ok then
-                        -- Secret text. Counted so a short copy is explained rather
-                        -- than looking like lines went missing.
-                        secretLines = secretLines + 1
-                    end
-                end
+    -- Only the selected chat tab (the one the player is looking at), not every
+    -- visible chat window.
+    local frame = _G.SELECTED_CHAT_FRAME or DEFAULT_CHAT_FRAME
+    local numMessages = frame and frame.GetNumMessages and frame:GetNumMessages() or 0
+    local startLine = math.max(1, numMessages - CHAT_COPY_MAX_LINES + 1)
+    for n = startLine, numMessages do
+        -- GetMessageInfo returns message, r, g, b, id - it does not
+        -- expose the originating chat event, so per-type prefixes
+        -- ([SAY], [GUILD]) are not recoverable here.
+        local ok, message = pcall(frame.GetMessageInfo, frame, n)
+        if ok and IsCopyableText(message) then
+            if message ~= "" then
+                lines[#lines + 1] = CleanChatLine(message)
             end
+        elseif ok then
+            -- Secret text. Counted so a short copy is explained rather
+            -- than looking like lines went missing.
+            secretLines = secretLines + 1
         end
     end
 
@@ -2117,8 +2629,14 @@ function EmpireManager:ShowDebugPopup(text, titleText)
         end
 
         scroll:SetScrollChild(eb)
-        eb:SetWidth(8000) -- wide so long lines never wrap
-        scroll:SetHorizontalScroll(0)
+        -- Width follows the visible area, so long lines wrap (set again after
+        -- Show in ShowDebugPopup, once the anchors have resolved). The old
+        -- 8000 px no-wrap width made the text area huge.
+        scroll:SetScript("OnSizeChanged", function(_, width)
+            if width and width > 0 then
+                eb:SetWidth(width)
+            end
+        end)
 
         -- Click anywhere in the scroll viewport (including below the text)
         -- focuses the editbox and parks the cursor at the end.
@@ -2188,11 +2706,19 @@ function EmpireManager:ShowDebugPopup(text, titleText)
     -- and the window renders empty. CreateFrame returns a shown frame, so only
     -- the first call ever worked - every reopen after a close came up blank.
     f:Show()
+    local width = f.ScrollFrame:GetWidth()
+    if width and width > 0 then
+        f.EditBox:SetWidth(width)
+    end
     f.EditBox:SetText(text or "")
     f.EditBox:SetTextColor(1, 1, 1, 1)
     f.EditBox:HighlightText(0, 0)
     f.EditBox:SetCursorPosition(0)
-    f.ScrollFrame:SetVerticalScroll(0)
+    -- Scroll one frame later: the EditBox lays out the new text on the next
+    -- frame, so a scroll set now works against the old height.
+    C_Timer.After(0, function()
+        f.ScrollFrame:SetVerticalScroll(0)
+    end)
 end
 
 -- Apply the clampToScreen option to all addon windows at runtime.
@@ -2352,10 +2878,11 @@ function EmpireManager:PLAYER_GUILD_UPDATE()
     -- Same logic as OnEnable: only write when the 4th return is non-nil. If
     -- it's nil here too (after a delay) the guild realm genuinely matches the
     -- player's realm, so use the player's normalized realm.
+    -- "" counts as unset: before the Forever identity fix it stored "" there.
     if guildRealm then
         entry.guildRealm = guildRealm
-    elseif not entry.guildRealm then
-        entry.guildRealm = GetNormalizedRealmName()
+    elseif not entry.guildRealm or entry.guildRealm == "" then
+        entry.guildRealm = self:PlayerRealmNormalized()
     end
     self:PropagateGuildRealmToRules(entry.guild, entry.guildRealm)
 end
@@ -2524,16 +3051,20 @@ function EmpireManager:BANKFRAME_OPENED()
 
     -- Snapshot warband bank gold (account-level, shared across all alts).
     -- Only snapshot when the warband bank is actually accessible: any warband
-    -- container (12-16) with slots, or an explicit AccountBanker interaction.
+    -- container with slots, or an explicit AccountBanker interaction. Never on a
+    -- client without a Warband bank (BANK_LAYOUT.warbandbank nil).
     local warbandAccessible = false
-    if
+    if not self.BANK_LAYOUT.warbandbank then
+        warbandAccessible = false
+    elseif
         C_PlayerInteractionManager
         and C_PlayerInteractionManager.IsInteractingWithNpcOfType
         and C_PlayerInteractionManager.IsInteractingWithNpcOfType(Enum.PlayerInteractionType.AccountBanker)
     then
         warbandAccessible = true
     else
-        for bag = 12, 16 do
+        local wbFirst, wbLast = self:BankRange("warbandbank")
+        for bag = wbFirst, wbLast do
             if (C_Container.GetContainerNumSlots(bag) or 0) > 0 then
                 warbandAccessible = true
                 break
@@ -2598,9 +3129,9 @@ function EmpireManager:BANKFRAME_OPENED()
 
     -- Build flat work list of individual slots across all bank containers
     local slots = {} -- { {bag, slot, type, tabIdx} ... }
-    -- Character bank tabs (container IDs 6-11)
-    for tabIdx = 1, 6 do
-        local bag = tabIdx + 5
+    -- Character bank tabs (BANK_LAYOUT.charbank: retail 6-11, Forever 6-14)
+    for tabIdx = 1, self:BankNumTabs("charbank") do
+        local bag = self:BankContainer("charbank", tabIdx)
         local numSlots = C_Container.GetContainerNumSlots(bag)
         if numSlots and numSlots > 0 then
             for slot = 1, numSlots do
@@ -2608,9 +3139,10 @@ function EmpireManager:BANKFRAME_OPENED()
             end
         end
     end
-    -- Warband bank tabs (container IDs 12-16, AccountBankTab_1..5)
+    -- Warband bank tabs (retail 12-16; none on Forever)
     local warbandTabIdx = 0
-    for bag = 12, 16 do
+    local wbFirst, wbLast = self:BankRange("warbandbank")
+    for bag = wbFirst, wbLast do
         local numSlots = C_Container.GetContainerNumSlots(bag)
         if numSlots and numSlots > 0 then
             warbandTabIdx = warbandTabIdx + 1
@@ -2689,43 +3221,68 @@ function EmpireManager:BANKFRAME_OPENED()
                 wbTabs = wbTabs + 1
             end
         end
-        cap.warbandbank._scannedAt = time()
-
-        selfRef:ChatVerbose(
-            string.format(
-                "|cff4d99ff[Storage]|r Character Bank: %d tab%s, %d/%d free; Warband Bank: %d tab%s, %d/%d free",
-                charTabs,
-                charTabs == 1 and "" or "s",
-                freeBank,
-                totalBank,
-                wbTabs,
-                wbTabs == 1 and "" or "s",
-                freeWB,
-                totalWB
+        -- No Warband bank (Forever): leave its capacity table empty, so the Storage
+        -- tab and Roster > Banks show no Warband section, and say nothing about it.
+        if selfRef.HAS_WARBAND_BANK then
+            cap.warbandbank._scannedAt = time()
+            selfRef:ChatVerbose(
+                string.format(
+                    "|cff4d99ff[Storage]|r Character Bank: %d tab%s, %d/%d free; Warband Bank: %d tab%s, %d/%d free",
+                    charTabs,
+                    charTabs == 1 and "" or "s",
+                    freeBank,
+                    totalBank,
+                    wbTabs,
+                    wbTabs == 1 and "" or "s",
+                    freeWB,
+                    totalWB
+                )
             )
-        )
+        else
+            selfRef:ChatVerbose(
+                string.format(
+                    "|cff4d99ff[Storage]|r Character Bank: %d tab%s, %d/%d free",
+                    charTabs,
+                    charTabs == 1 and "" or "s",
+                    freeBank,
+                    totalBank
+                )
+            )
+        end
 
         -- Upgrade hint: unpurchased bank tabs (once per login)
         if not selfRef._bankUpgradeHintShown then
             selfRef._bankUpgradeHintShown = true
             local hints = {}
-            -- Character bank tabs (containers 6-11) - skip in warband-only mode
+            -- Character bank tabs - skip in warband-only mode. Counted from the
+            -- game's purchased-tab number when available: on Forever a bought bank
+            -- bag slot with no bag in it shows 0 slots, so "0 slots" alone would
+            -- count it as unpurchased. Falls back to counting empty containers.
             if not selfRef:IsWarbandBankOnly() then
+                local numCharTabs = selfRef:BankNumTabs("charbank")
                 local unpurchasedChar = 0
-                for tabIdx = 1, 6 do
-                    local numSlots = C_Container.GetContainerNumSlots(tabIdx + 5)
-                    if not numSlots or numSlots == 0 then
-                        unpurchasedChar = unpurchasedChar + 1
+                local purchased = C_Bank
+                    and C_Bank.FetchNumPurchasedBankTabs
+                    and C_Bank.FetchNumPurchasedBankTabs(Enum.BankType.Character)
+                if purchased then
+                    unpurchasedChar = math.max(0, numCharTabs - purchased)
+                else
+                    for tabIdx = 1, numCharTabs do
+                        local numSlots = C_Container.GetContainerNumSlots(selfRef:BankContainer("charbank", tabIdx))
+                        if not numSlots or numSlots == 0 then
+                            unpurchasedChar = unpurchasedChar + 1
+                        end
                     end
                 end
                 if unpurchasedChar > 0 then
+                    local label = selfRef.IS_FOREVER and "bank bag slot" or "character Bank Tab"
                     hints[#hints + 1] =
-                        string.format("%d character Bank Tab%s", unpurchasedChar, unpurchasedChar == 1 and "" or "s")
+                        string.format("%d %s%s", unpurchasedChar, label, unpurchasedChar == 1 and "" or "s")
                 end
             end
-            -- Warband bank tabs (containers 12-16)
+            -- Warband bank tabs (none on Forever: the range is empty)
             local unpurchasedWarband = 0
-            for bag = 12, 16 do
+            for bag = wbFirst, wbLast do
                 local numSlots = C_Container.GetContainerNumSlots(bag)
                 if not numSlots or numSlots == 0 then
                     unpurchasedWarband = unpurchasedWarband + 1
@@ -2793,9 +3350,9 @@ function EmpireManager:GetRestockDestKeys()
     return keys
 end
 
--- One walk over the character bank (containers 6-11) and warband bank (12-16).
--- Returns, per bank: an array of { total, used } per tab, and a tally of the
--- `want` itemIDs. Character tabs are indexed by tab number (container - 5);
+-- One walk over the character bank and warband bank (containers from
+-- BANK_LAYOUT). Returns, per bank: an array of { total, used } per tab, and a
+-- tally of the `want` itemIDs. Character tabs are indexed by tab number;
 -- warband tabs by purchased-tab order. A bank's tally is nil when none of its
 -- containers had slots (that bank type isn't open), so callers never overwrite
 -- good data with empties. Shared by SnapshotBankItemCounts and
@@ -2803,10 +3360,19 @@ end
 local function ScanBankContainers(want)
     local charTabs, wbTabs = {}, {}
     local charTally, wbTally
-    for bag = 6, 16 do
+    local charFirst, charLast = EmpireManager:BankRange("charbank")
+    local wbFirst, wbLast = EmpireManager:BankRange("warbandbank")
+    local bags = {}
+    for bag = charFirst, charLast do
+        bags[#bags + 1] = bag
+    end
+    for bag = wbFirst, wbLast do
+        bags[#bags + 1] = bag
+    end
+    for _, bag in ipairs(bags) do
         local numSlots = C_Container.GetContainerNumSlots(bag) or 0
         if numSlots > 0 then
-            local isChar = bag <= 11
+            local isChar = bag >= charFirst and bag <= charLast
             local tally
             if isChar then
                 charTally = charTally or {}
@@ -2826,7 +3392,7 @@ local function ScanBankContainers(want)
                 end
             end
             if isChar then
-                charTabs[bag - 5] = { total = numSlots, used = used }
+                charTabs[bag - charFirst + 1] = { total = numSlots, used = used }
             else
                 wbTabs[#wbTabs + 1] = { total = numSlots, used = used }
             end
@@ -2940,7 +3506,9 @@ function EmpireManager:RefreshBankCapacity(fromScan)
     end
 
     cap.charbank[guid]._scannedAt = time()
-    cap.warbandbank._scannedAt = time()
+    if self.HAS_WARBAND_BANK then
+        cap.warbandbank._scannedAt = time()
+    end
 
     -- Roll up totals onto the registry entry (used by dashboard "free/total").
     local freeBank, totalBank = 0, 0
@@ -3075,7 +3643,7 @@ function EmpireManager:SnapshotGuildBank()
     if not guildName or guildName == "" then
         return
     end
-    local guildKey = self:GuildKey(guildName, guildRealm or GetRealmName())
+    local guildKey = self:GuildKey(guildName, guildRealm or self:PlayerRealm())
     if not guildKey then
         return
     end
@@ -3485,11 +4053,25 @@ end
 
 -- Snapshot spec (e.g. "Frost", "Shadow"). Stores nil rather than "" when the
 -- character has no spec chosen yet, so readers can test entry.spec directly.
+-- Uses C_SpecializationInfo: the global GetSpecialization is only a deprecated
+-- alias on retail (Blizzard_DeprecatedSpecialization "Standard") and does not
+-- exist on Forever, which loads the "Vanilla" shims instead.
 function EmpireManager:SnapshotSpec(entry)
     local spec
-    local specIdx = GetSpecialization()
-    if specIdx then
-        spec = select(2, GetSpecializationInfo(specIdx))
+    local specInfo = C_SpecializationInfo
+    local specIdx = specInfo and specInfo.GetSpecialization and specInfo.GetSpecialization()
+    -- Forever has no spec choice and reports the class name as the spec
+    -- ("Warlock Warlock"). Blizzard's Camelot PaperDollFrame_SetLevel gates the
+    -- name on IsSpecSelectionEnabled(classID); that function only exists there.
+    if
+        specIdx
+        and specInfo.IsSpecSelectionEnabled
+        and not specInfo.IsSpecSelectionEnabled(select(3, UnitClass("player")))
+    then
+        specIdx = nil
+    end
+    if specIdx and specIdx > 0 and specInfo.GetSpecializationInfo then
+        spec = select(2, specInfo.GetSpecializationInfo(specIdx))
     end
     if spec == "" then
         spec = nil

@@ -137,19 +137,24 @@ function EmpireManager:ImportStorageAssignments(text)
                 skippedCount = skippedCount + 1
                 self:ChatMsg("Import warning: skipped unknown category '" .. category .. "'.", true)
             -- Validate bank type
-            elseif bankType ~= "warbandbank" and bankType ~= "guildbank" and bankType ~= "charbank" then
+            elseif
+                (bankType ~= "warbandbank" or not self.HAS_WARBAND_BANK)
+                and bankType ~= "guildbank"
+                and bankType ~= "charbank"
+            then
                 skippedCount = skippedCount + 1
                 self:ChatMsg(string.format(
                     "Import warning: skipped rule '%s' - unknown bank type '%s'.",
                     category, bankType
                 ), true)
             else
-                -- Parse tabs (valid: 1-7 for guild, 1-6 for charbank, 1-5 for warband)
+                -- Parse tabs (valid: 1-7 for guild; bank tabs per BANK_LAYOUT:
+                -- retail charbank 1-6 / warband 1-5, Forever charbank 1-9)
                 local tabs = nil
                 if tabStr ~= "" then
                     tabs = {}
                     local invalid = {}
-                    local maxTab = (bankType == "charbank") and 6 or (bankType == "warbandbank") and 5 or 7
+                    local maxTab = (bankType == "guildbank") and 7 or self:BankNumTabs(bankType)
                     for t in tabStr:gmatch("[^,]+") do
                         local n = tonumber(t)
                         if n and n >= 1 and n <= maxTab then
@@ -1227,7 +1232,7 @@ function EmpireManager:ImportRestockList(text)
                 skipped = skipped + 1
                 self:ChatVerbose("|cff88ccff[Import]|r Restock: malformed line: " .. line)
             elseif
-                dest ~= "warbandbank"
+                (dest ~= "warbandbank" or not self.HAS_WARBAND_BANK)
                 and dest ~= "guildbank"
                 and dest ~= "charbank"
                 and dest ~= "bags"
@@ -1777,6 +1782,399 @@ function EMMapRowMixin:OnLeave()
 end
 
 -------------------------------------------------------------------------------
+-- WORLD QUESTS PAGE MIXIN (one foldable row per character, its WQs as child rows)
+-------------------------------------------------------------------------------
+
+local WQ_COLUMNS = {
+    { key = "name", width = 300, label = "Character", justify = "LEFT", padLeft = 8, sortKey = "name" },
+    { key = "earned", width = 160, label = "Earned This Week", justify = "RIGHT", padRight = 16, sortKey = "earned" },
+    { key = "available", width = 160, label = "Still Available", justify = "RIGHT", padRight = 16, sortKey = "available" },
+    { key = "left", width = 140, label = "WQs Left", justify = "CENTER", sortKey = "left" },
+}
+
+local WQ_SORT_KEYS = {
+    name = function(d)
+        return (d.entry.name or ""):lower()
+    end,
+    earned = function(d)
+        return d.earned
+    end,
+    available = function(d)
+        return d.available
+    end,
+    left = function(d)
+        return d.left
+    end,
+}
+
+-- Child rows sit 10px right (tree indent); widths keep Gold under "Still Available"
+-- and Time Left (or Done) under "WQs Left".
+local WQ_CHILD_COLUMNS = {
+    { key = "title", width = 300, justify = "LEFT", padLeft = 14 },
+    { key = "zone", width = 190, justify = "LEFT", padLeft = 8 },
+    { key = "gold", width = 120, justify = "RIGHT", padRight = 16 },
+    { key = "time", width = 140, justify = "CENTER" },
+}
+
+local WQTreeHeaderMixin, WQChildRowMixin = {}, {}
+
+local function MakeCells(row, columns)
+    row.cells = {}
+    local x = 6
+    for _, col in ipairs(columns) do
+        local padL = col.padLeft or 0
+        local padR = col.padRight or 0
+        local fs = row:CreateFontString(nil, "OVERLAY", FONT_NORMAL)
+        fs:SetJustifyH(col.justify)
+        fs:SetWidth(col.width - 4 - padL - padR)
+        fs:SetHeight(22)
+        fs:SetPoint("LEFT", row, "LEFT", x + 2 + padL, 0)
+        row.cells[col.key] = fs
+        x = x + col.width
+    end
+end
+
+local function SetStripe(row, index)
+    row.Stripe:SetAtlas(index and index % 2 == 0 and "auctionhouse-rowstripe-1" or "auctionhouse-rowstripe-2")
+end
+
+function EMWQPageMixin:OnLoad()
+    self.ScrollBox = self.Inset.ScrollBox
+    self.ScrollBar = self.Inset.ScrollBar
+    self._sortColumn = "available"
+    self._sortAscending = false
+
+    -- Blizzard's tree list (foldable nodes): character headers, WQ children.
+    local view = CreateScrollBoxListTreeListView()
+    view:SetElementFactory(function(factory, node)
+        local isHeader = node:GetData().entry ~= nil
+        factory(isHeader and "EMWQHeaderTemplate" or "EMWQChildRowTemplate", function(frame, n)
+            if not frame._mixinApplied then
+                Mixin(frame, isHeader and WQTreeHeaderMixin or WQChildRowMixin)
+                frame:OnLoad()
+                frame._mixinApplied = true
+            end
+            frame:Populate(n, self)
+        end)
+    end)
+    view:SetElementExtentCalculator(function(_, node)
+        return node:GetData().entry and 26 or 22
+    end)
+    ScrollUtil.InitScrollBoxListWithScrollBar(self.ScrollBox, self.ScrollBar, view)
+
+    local headers = self.Inset.HeaderContainer
+    self._headerButtons = {}
+    local xOffset = 6
+    for _, col in ipairs(WQ_COLUMNS) do
+        local btn = CreateFrame("Button", nil, headers, "ColumnDisplayButtonShortTemplate")
+        btn:SetSize(col.width, 19)
+        btn:SetPoint("LEFT", headers, "LEFT", xOffset, 0)
+        btn:SetText(col.label)
+        btn:SetNormalFontObject(GameFontHighlightSmall)
+        btn:GetFontString():SetJustifyH(col.justify)
+        local arrow = btn:CreateTexture(nil, "OVERLAY")
+        arrow:SetAtlas("auctionhouse-ui-sortarrow", true)
+        arrow:SetPoint("LEFT", btn:GetFontString(), "RIGHT", 1, 0)
+        arrow:Hide()
+        btn._arrow = arrow
+        btn:SetScript("OnClick", function()
+            if self._sortColumn == col.sortKey then
+                self._sortAscending = not self._sortAscending
+            else
+                self._sortColumn = col.sortKey
+                self._sortAscending = col.sortKey == "name"
+            end
+            self:Refresh()
+        end)
+        self._headerButtons[#self._headerButtons + 1] = { btn = btn, sortKey = col.sortKey }
+        xOffset = xOffset + col.width
+    end
+
+    -- Bottom bar: totals (hover: gold per character), Expand / Collapse All and Refresh.
+    local bar = self.BottomBar
+    local refresh = CreateFrame("Button", nil, bar, "UIPanelButtonTemplate")
+    refresh:SetSize(80, 22)
+    refresh:SetPoint("RIGHT", bar, "RIGHT", -20, 0)
+    refresh:SetText("Refresh")
+    refresh:SetScript("OnClick", function()
+        self:Scan()
+    end)
+    self.RefreshButton = refresh
+
+    local expand = CreateFrame("Button", nil, bar, "UIPanelButtonTemplate")
+    expand:SetSize(100, 22)
+    expand:SetPoint("RIGHT", refresh, "LEFT", -4, 0)
+    expand:SetScript("OnClick", function()
+        self:SetAllExpanded(not self:AnyExpanded())
+    end)
+    self.ExpandButton = expand
+    self._expanded = {} -- [guid] = true while unfolded (session only)
+
+    local totals = CreateFrame("Frame", nil, bar)
+    totals:SetPoint("LEFT", bar, "LEFT", 8, 0)
+    totals:SetHeight(22)
+    totals.Text = totals:CreateFontString(nil, "OVERLAY", FONT_NORMAL)
+    totals.Text:SetPoint("LEFT")
+    totals:SetScript("OnEnter", function(f)
+        self:ShowTotalsTooltip(f)
+    end)
+    totals:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    self.Totals = totals
+end
+
+function EMWQPageMixin:OnShow()
+    self:Refresh()
+    self:Scan()
+end
+
+-- Rescan (a few seconds while reward data loads); the saved list stays shown meanwhile.
+function EMWQPageMixin:Scan()
+    if self._scanning then
+        return
+    end
+    self._scanning = true
+    self.RefreshButton:Disable()
+    self:UpdateTotals()
+    EmpireManager:ScanWorldQuests(function()
+        self._scanning = nil
+        self.RefreshButton:Enable()
+        if self:IsShown() then
+            self:Refresh()
+        end
+    end)
+end
+
+function EMWQPageMixin:UpdateTotals()
+    local text
+    if not EmpireManager:GetWorldQuests() then
+        text = "No world quests scanned yet."
+    else
+        text = string.format("Earned this week: %s   Still available: %s",
+            EmpireManager:FormatGoldOnly(self._earned or 0), EmpireManager:FormatGoldOnly(self._available or 0))
+    end
+    if self._scanning then
+        text = text .. "   Scanning..."
+    end
+    self.Totals.Text:SetText(text)
+    self.Totals:SetWidth(self.Totals.Text:GetStringWidth())
+end
+
+function EMWQPageMixin:Refresh()
+    for _, h in ipairs(self._headerButtons) do
+        if self._sortColumn == h.sortKey then
+            h.btn._arrow:Show()
+            h.btn._arrow:SetTexCoord(0, 1, self._sortAscending and 1 or 0, self._sortAscending and 0 or 1)
+            h.btn:SetNormalFontObject(GameFontHighlight)
+        else
+            h.btn._arrow:Hide()
+            h.btn:SetNormalFontObject(GameFontHighlightSmall)
+        end
+    end
+
+    -- Totals over max-level characters (gold earned counts every character).
+    local chars, earned, available = {}, 0, 0
+    local maxLevel = GetMaxLevelForLatestExpansion()
+    for guid, entry in pairs(EmpireManager.db.global.registry) do
+        local gold = EmpireManager:GetWQGold(entry)
+        earned = earned + gold
+        if (entry.level or 0) >= maxLevel then
+            local left, leftGold, total = EmpireManager:GetWQLeft(entry)
+            local d = {
+                guid = guid,
+                entry = entry,
+                earned = gold,
+                available = leftGold or 0,
+                left = left and #left or 0,
+                total = total or 0,
+            }
+            available = available + d.available
+            chars[#chars + 1] = d
+        end
+    end
+    self._earned, self._available = earned, available
+    self:UpdateTotals()
+
+    local keyFn = WQ_SORT_KEYS[self._sortColumn]
+    local asc = self._sortAscending
+    table.sort(chars, function(a, b)
+        local kA, kB = keyFn(a), keyFn(b)
+        if kA == kB then
+            return (a.entry.name or ""):lower() < (b.entry.name or ""):lower()
+        end
+        if asc then
+            return kA < kB
+        end
+        return kA > kB
+    end)
+    self:FillTree(chars)
+end
+
+-- One header per character; children are its WQs left, then the ones it has done.
+-- Fold state survives refreshes and rescans.
+function EMWQPageMixin:FillTree(chars)
+    local store = EmpireManager:GetWorldQuests()
+    local quests = store and store.quests or {}
+    local function child(id, q, extra)
+        local zone = q.map and C_Map.GetMapInfo(q.map)
+        local d = { id = id, q = q, zone = zone and zone.name or "?" }
+        for k, val in pairs(extra) do
+            d[k] = val
+        end
+        return d
+    end
+    local provider = CreateTreeDataProvider()
+    for _, d in ipairs(chars) do
+        local node = provider:Insert(d)
+        local isLeft = {}
+        for i, id in ipairs(EmpireManager:GetWQLeft(d.entry) or {}) do
+            isLeft[id] = true
+            node:Insert(child(id, quests[id], { index = i, locked = EmpireManager:IsWQLocked(d.entry, id) }))
+        end
+        local wq = EmpireManager:GetWQState(d.entry)
+        for id, q in pairs(quests) do
+            if not isLeft[id] and wq and wq.done[id] then
+                node:Insert(child(id, q, { done = true }))
+            end
+        end
+        node:SetCollapsed(not self._expanded[d.guid], false, true)
+    end
+    self.ScrollBox:SetDataProvider(provider, ScrollBoxConstants.RetainScrollPosition)
+    self.ExpandButton:SetText(self:AnyExpanded() and "Collapse All" or "Expand All")
+end
+
+function EMWQPageMixin:AnyExpanded()
+    return next(self._expanded) ~= nil
+end
+
+function EMWQPageMixin:SetAllExpanded(expanded)
+    wipe(self._expanded)
+    if expanded then
+        local maxLevel = GetMaxLevelForLatestExpansion()
+        for guid, entry in pairs(EmpireManager.db.global.registry) do
+            if (entry.level or 0) >= maxLevel then
+                self._expanded[guid] = true
+            end
+        end
+    end
+    self:Refresh()
+end
+
+-- WQ gold earned this week per character, and when the quests were last scanned.
+function EMWQPageMixin:ShowTotalsTooltip(owner)
+    GameTooltip:SetOwner(owner, "ANCHOR_TOPLEFT")
+    GameTooltip:AddLine("Earned This Week", 1, 0.82, 0)
+    local list = {}
+    for _, entry in pairs(EmpireManager.db.global.registry) do
+        local gold = EmpireManager:GetWQGold(entry)
+        if gold > 0 then
+            list[#list + 1] = { entry = entry, gold = gold }
+        end
+    end
+    table.sort(list, function(a, b)
+        return a.gold > b.gold
+    end)
+    if #list == 0 then
+        GameTooltip:AddLine("Nothing yet.", 1, 1, 1)
+    end
+    for _, e in ipairs(list) do
+        GameTooltip:AddDoubleLine(EmpireManager:ClassColoredName(e.entry), EmpireManager:FormatGoldOnly(e.gold), 1, 1, 1, 1, 1, 1)
+    end
+    local store = EmpireManager:GetWorldQuests()
+    if store then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Scanned " .. EmpireManager:FormatTimeSince(store.time), 1, 1, 1)
+    end
+    GameTooltip:Show()
+end
+
+-- Waypoint on a quest (same rule as the Map page: no supertracking, it taints).
+-- A Special Assignment uses its map marker's spot when one was seen, else its quest's.
+local function SetWQWaypoint(id, q)
+    local map, x, y = q.map, q.x, q.y
+    if not (x and y) then
+        if q.sa then
+            id, map = q.questID, q.questMap
+        end
+        if id and map then
+            x, y = C_TaskQuest.GetQuestLocation(id, map)
+        end
+    end
+    if x and y then
+        C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(map, x, y))
+        local link = C_Map.GetUserWaypointHyperlink()
+        if link then
+            EmpireManager:Print(string.format("%s: %s", q.title or "?", link))
+        end
+    else
+        EmpireManager:Print(string.format("No location for %s.", q.title or "?"))
+    end
+end
+
+-- Character header (click folds / unfolds)
+function WQTreeHeaderMixin:OnLoad()
+    MakeCells(self, WQ_COLUMNS)
+    self:SetScript("OnClick", function(f)
+        local node, page = f._node, f._page
+        page._expanded[node:GetData().guid] = node:IsCollapsed() or nil
+        node:ToggleCollapsed()
+        f:UpdateArrow()
+        page.ExpandButton:SetText(page:AnyExpanded() and "Collapse All" or "Expand All")
+    end)
+end
+
+function WQTreeHeaderMixin:Populate(node, page)
+    self._node, self._page = node, page
+    local d = node:GetData()
+    self.cells.name:SetText(EmpireManager:ClassColoredName(d.entry))
+    self.cells.earned:SetText(EmpireManager:FormatGoldOnly(d.earned))
+    self.cells.earned:SetTextColor(1, 0.82, 0)
+    self.cells.available:SetText(EmpireManager:FormatGoldOnly(d.available))
+    self.cells.available:SetTextColor(1, 0.82, 0)
+    self.cells.left:SetText(string.format("%d/%d", d.left, d.total))
+    if d.total > 0 and d.left == 0 then
+        self.cells.left:SetTextColor(0, 0.8, 0)
+    else
+        self.cells.left:SetTextColor(1, 1, 1)
+    end
+    self:UpdateArrow()
+end
+
+function WQTreeHeaderMixin:UpdateArrow()
+    local atlas = self._node:IsCollapsed() and "Options_ListExpand_Right" or "Options_ListExpand_Right_Expanded"
+    self.Right:SetAtlas(atlas, TextureKitConstants.UseAtlasSize)
+    self.HighlightRight:SetAtlas(atlas, TextureKitConstants.UseAtlasSize)
+end
+
+-- One WQ under a character (click sets a waypoint)
+function WQChildRowMixin:OnLoad()
+    MakeCells(self, WQ_CHILD_COLUMNS)
+    self:SetScript("OnClick", function(f)
+        local d = f._node:GetData()
+        SetWQWaypoint(d.id, d.q)
+    end)
+end
+
+function WQChildRowMixin:Populate(node)
+    self._node = node
+    local d = node:GetData()
+    self.cells.title:SetText(EmpireManager:FormatWQTitle(d.q))
+    self.cells.zone:SetText(d.zone)
+    self.cells.zone:SetTextColor(1, 0.82, 0)
+    self.cells.gold:SetText(EmpireManager:FormatWQGold(d.q))
+    self.cells.gold:SetTextColor(1, 0.82, 0)
+    if d.done then
+        self.cells.title:SetTextColor(0, 0.8, 0)
+        self.cells.time:SetText("|cff00cc00Done|r")
+    else
+        self.cells.title:SetTextColor(1, 1, 1)
+        self.cells.time:SetText(d.locked and "Locked" or EmpireManager:FormatWQTimeLeft(d.q.expires))
+    end
+    SetStripe(self, d.index)
+end
+
+-------------------------------------------------------------------------------
 -- ROSTER PAGE MIXIN (PanelTemplates sub-tabs)
 -------------------------------------------------------------------------------
 
@@ -2174,7 +2572,7 @@ function EMRosterPageMixin:AddBarRow(content, y, opts)
     return y + LINE_HEIGHT
 end
 
-local NEUTRAL_RACES = { Pandaren = true, Dracthyr = true, EarthenDwarf = true, Harronir = true }
+local NEUTRAL_RACES = { Pandaren = true, Dracthyr = true, EarthenDwarf = true, Harronir = true, Skyborne = true }
 
 -- "3 (25%)" for count-share bars. Drops the percent for zero counts (shows "0").
 local function CountPct(count, total)
@@ -2403,8 +2801,9 @@ function EMRosterPageMixin:BuildInfoContent(content, y)
 
     -- By Class
     y = self:AddHeading(content, y, "Characters by Class")
-    -- Pre-seed every known class at 0 so they all render
-    for classKey in pairs(EmpireManager.CLASS_NAMES) do
+    -- Pre-seed every class this client has at 0 so they all render
+    local playableClasses = EmpireManager:GetPlayableClasses()
+    for classKey in pairs(playableClasses) do
         if not classData[classKey] then
             classData[classKey] = { count = 0, chars = {} }
         end
@@ -2440,7 +2839,7 @@ function EMRosterPageMixin:BuildInfoContent(content, y)
     y = y + 4
 
     -- Played by Class (pre-seed every class so all render, even with 0 time)
-    for classKey in pairs(EmpireManager.CLASS_NAMES) do
+    for classKey in pairs(playableClasses) do
         if not classPlayed[classKey] then
             classPlayed[classKey] = 0
         end
@@ -2521,8 +2920,8 @@ function EMRosterPageMixin:BuildInfoContent(content, y)
 
     -- By Race
     y = self:AddHeading(content, y, "Characters by Race")
-    -- Pre-seed every known race at 0 so they all render
-    for raceKey in pairs(EmpireManager.RACE_NAMES) do
+    -- Pre-seed every playable race at 0 so they all render (Forever has its own list)
+    for raceKey in pairs(EmpireManager.FOREVER_RACES or EmpireManager.RACE_NAMES) do
         if NEUTRAL_RACES[raceKey] then
             if not raceData[raceKey .. "|Alliance"] then
                 raceData[raceKey .. "|Alliance"] = { count = 0, chars = {} }
@@ -2584,7 +2983,11 @@ function EMRosterPageMixin:BuildInfoContent(content, y)
         local displayName = RACE_NAMES[race] or race
         local color
         if faction then
-            displayName = displayName .. " (" .. faction .. ")"
+            if EmpireManager.RACE_FACTION_NAMES[race] then
+                displayName = EmpireManager:RaceLabel(race, faction)
+            else
+                displayName = displayName .. " (" .. faction .. ")"
+            end
             color = faction == "Horde" and "cc3333" or faction == "Alliance" and "3399ff" or "cc99ff"
         elseif HORDE_RACES[race] then
             color = "cc3333"
@@ -3252,7 +3655,13 @@ function EMRosterPageMixin:BuildBankContent(content, y)
     end
 
     -- Also include banks we've snapshotted even if no rules reference them yet
-    if cap.warbandbank and next(cap.warbandbank) and not bankMap["warbandbank"] then
+    -- HAS_WARBAND_BANK: a Forever DB may hold a stray _scannedAt from older builds.
+    if
+        EmpireManager.HAS_WARBAND_BANK
+        and cap.warbandbank
+        and next(cap.warbandbank)
+        and not bankMap["warbandbank"]
+    then
         bankMap["warbandbank"] = { label = "Warband Bank", assignments = {}, capSection = cap.warbandbank }
         bankOrder[#bankOrder + 1] = "warbandbank"
     end
@@ -4461,7 +4870,8 @@ function EmpireManager:OpenStorageDialog(editIdx)
     local function UpdateLayout()
         local showChar = (st.bankType == "charbank")
         local showGuild = (st.bankType == "guildbank")
-        local showExp = st.prof and not NO_EXPANSION_FILTER[st.prof]
+        -- Forever has only classic content: no expansion filter.
+        local showExp = self.HAS_RETAIL_CONTENT and st.prof and not NO_EXPANSION_FILTER[st.prof]
         local subcatDef = st.prof and self.SUBCATEGORY_DISPLAY[st.prof]
         local hasSubcat = subcatDef ~= nil
 
@@ -4632,7 +5042,9 @@ function EmpireManager:OpenStorageDialog(editIdx)
 
     -- Bank Type dropdown
     f.BankTypeDD:SetupMenu(function(_, rootDescription)
-        for _, bt in ipairs({ "warbandbank", "guildbank", "charbank" }) do
+        local bankTypes = self.HAS_WARBAND_BANK and { "warbandbank", "guildbank", "charbank" }
+            or { "guildbank", "charbank" }
+        for _, bt in ipairs(bankTypes) do
             local labels = { warbandbank = "Warband Bank", guildbank = "Guild Bank", charbank = "Character Bank" }
             rootDescription:CreateRadio(labels[bt], function()
                 return st.bankType == bt
@@ -6636,7 +7048,9 @@ function EmpireManager:OpenRestockDialog(editIdx)
             charbank = "Character Bank",
             bags = "Character Bags",
         }
-        for _, bt in ipairs({ "warbandbank", "guildbank", "charbank", "bags" }) do
+        local bankTypes = EmpireManager.HAS_WARBAND_BANK and { "warbandbank", "guildbank", "charbank", "bags" }
+            or { "guildbank", "charbank", "bags" }
+        for _, bt in ipairs(bankTypes) do
             rootDescription:CreateRadio(labels[bt], function()
                 return st.bankType == bt
             end, function()

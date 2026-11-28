@@ -110,6 +110,9 @@ local function SourceOrderFor(self)
     if self:IsWarbandBankOnly() then
         return { "warbandbank" }
     end
+    if not self.HAS_WARBAND_BANK then
+        return { "charbank" }
+    end
     return { "charbank", "warbandbank" }
 end
 
@@ -205,7 +208,8 @@ local function EntryReachableNow(self, entry)
         return EntryTargetsMe(self, entry)
     end
     if entry.dest == "warbandbank" then
-        for bag = 12, 16 do
+        local wbFirst, wbLast = self:BankRange("warbandbank")
+        for bag = wbFirst, wbLast do
             if (C_Container.GetContainerNumSlots(bag) or 0) > 0 then
                 return true
             end

@@ -22,6 +22,7 @@ EmpireManager.sortAscending = true
 EMAboutPageMixin = {}
 EMMapPageMixin = {}
 EMMapRowMixin = {}
+EMWQPageMixin = {}
 EMRosterPageMixin = {}
 EMStoragePageMixin = {}
 EMStorageRowMixin = {}
@@ -87,6 +88,15 @@ local COLUMNS = {
         tip = "Bag / Bank fill level (sorted by bag free %)",
         custom = true,
     },
+    -- Roles gave up 44px for this column (its 7 icons at 20px need ~155px).
+    {
+        key = "wq",
+        width = 44,
+        label = "WQ",
+        sortKey = "wq",
+        justify = "CENTER",
+        tip = "Gold world quests this character can still do",
+    },
     {
         key = "profTags",
         width = 86,
@@ -97,7 +107,7 @@ local COLUMNS = {
     },
     {
         key = "roles",
-        width = 204,
+        width = 160,
         label = "Roles",
         sortKey = "roles",
         justify = "LEFT",
@@ -105,6 +115,22 @@ local COLUMNS = {
         padLeft = 8,
     },
 }
+
+-- WoW Forever: classic content has no world quests, so the WQ column goes. Its
+-- 44px and 20px from Profession (86 -> 66, still 3 icons) widen Name for the
+-- regional "Name Surname" (120 -> 184). Total width stays the same.
+if EmpireManager.IS_FOREVER then
+    for i = #COLUMNS, 1, -1 do
+        local col = COLUMNS[i]
+        if col.key == "wq" then
+            table.remove(COLUMNS, i)
+        elseif col.key == "name" then
+            col.width = 184
+        elseif col.key == "profTags" then
+            col.width = 66
+        end
+    end
+end
 
 -------------------------------------------------------------------------------
 -- Character Row Mixin (applied to EMCharacterRowTemplate via XML)
@@ -254,6 +280,18 @@ function EMCharacterRowMixin:Populate(data)
     self.cells.profTags:SetText(EmpireManager:FormatProfTags(entry.assignments))
     self:UpdateProfBorders(entry)
 
+    -- Gold WQs left (green 0 = all done, blank below max level or before the first scan)
+    -- (no WQ column on Forever)
+    if self.cells.wq then
+        local wqLeft = EmpireManager:GetWQLeft(entry)
+        self.cells.wq:SetText(wqLeft and tostring(#wqLeft) or "")
+        if wqLeft and #wqLeft == 0 then
+            self.cells.wq:SetTextColor(0, 0.8, 0)
+        else
+            self.cells.wq:SetTextColor(1, 1, 1)
+        end
+    end
+
     -- Roles
     self.cells.roles:SetText(EmpireManager:FormatRoles(entry.assignments))
 end
@@ -353,6 +391,12 @@ function EMCharacterRowMixin:ShowTooltipForColumn(hitCol)
         self:ShowRoleTooltip()
     elseif hitCol == "storage" then
         self:ShowStorageTooltip()
+    elseif hitCol == "wq" and EmpireManager:GetWQLeft(self._entry) then
+        GameTooltip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
+        EmpireManager:AddTooltipHeader(self._entry)
+        GameTooltip:AddLine(" ")
+        EmpireManager:AddWQTooltipLines(self._entry)
+        GameTooltip:Show()
     else
         EmpireManager:ShowNameTooltip({ frame = self }, self._entry, "ANCHOR_CURSOR_RIGHT")
     end
@@ -547,6 +591,22 @@ function EMCharacterRowMixin:ShowRoleTooltip()
 end
 
 -------------------------------------------------------------------------------
+-- Bottom tab mixin (EMBottomTabTemplate: main window and Triage)
+-------------------------------------------------------------------------------
+
+-- WoW Forever's TabSystemButtonMixin:UpdateTabWidth also calls SetTabHeight,
+-- which forces every tab texture, the taller selected art included, to the
+-- button height, so the selected tab no longer grows. Keep the art at its atlas
+-- size, as on retail (which has no SetTabHeight, so this is never called there).
+-- Defined here because Dashboard.lua loads before EmpireManager.xml.
+EMBottomTabMixin = {}
+function EMBottomTabMixin:SetTabHeight() end
+
+-- Same fix for the Roster sub-tabs (EMTopTabTemplate, TabSystemTopButtonTemplate).
+EMTopTabArtMixin = {}
+function EMTopTabArtMixin:SetTabHeight() end
+
+-------------------------------------------------------------------------------
 -- Main Frame Mixin (applied to EmpireManagerFrame via XML)
 -------------------------------------------------------------------------------
 
@@ -571,6 +631,10 @@ function EmpireManagerFrameMixin:OnLoad()
     self.tabIDs.storage = self:AddNamedTab("Storage", self.StoragePage)
     self.tabIDs.restock = self:AddNamedTab("Restock", self.RestockPage)
     self.tabIDs.roster = self:AddNamedTab("Roster", self.RosterPage)
+    -- World Quests: retail content only (Forever has none).
+    if EmpireManager.HAS_RETAIL_CONTENT then
+        self.tabIDs.wq = self:AddNamedTab("World Quests", self.WQPage)
+    end
     self.tabIDs.map = self:AddNamedTab("Map", self.MapPage)
     self.tabIDs.about = self:AddNamedTab("About", self.AboutPage)
 
@@ -611,7 +675,9 @@ function EmpireManagerFrameMixin:OnLoad()
             " ",
             "Right-click or double-click a rule to edit it.",
             " ",
-            "Each rule keeps at least the target amount in its destination. The Warband Bank is a shared pool any alt can fill and craft from.",
+            EmpireManager.HAS_WARBAND_BANK
+                    and "Each rule keeps at least the target amount in its destination. The Warband Bank is a shared pool any alt can fill and craft from."
+                or "Each rule keeps at least the target amount in its destination.",
             "Fill Level shows current vs target: green is at or above target, red is well below.",
             " ",
             "Restock runs first and wins over Storage Rules: the floor is protected and stays put, and anything above the floor follows your Storage Rules. Character Bags floors are kept in bags and never vendored or routed away.",
@@ -619,6 +685,17 @@ function EmpireManagerFrameMixin:OnLoad()
             "Use the up/down arrows to reorder priority. Higher rules top up first.",
             "Ctrl-click an arrow to move 5 positions.",
             "Shift-click to jump to the next rule of the same profession.",
+        },
+        wq = {
+            "World Quests",
+            "Gold world quests of the current expansion, per max-level character.",
+            " ",
+            "Opening the tab scans the world quests (a few seconds); Refresh scans again.",
+            "Click a character to unfold the world quests it can still do (gold, time left), then the ones it has done.",
+            "Click a world quest to set a waypoint. Expand All / Collapse All unfolds or folds every character.",
+            "Special Assignments pay through a cache, so their gold is an estimate (~). A locked one unlocks after world quests in its zone.",
+            "Hover the totals at the bottom for the gold each character earned this week.",
+            "A character's world quests are marked done when it turns them in, or when it opens this tab after doing them.",
         },
         roster = {
             Info = {
@@ -634,7 +711,9 @@ function EmpireManagerFrameMixin:OnLoad()
                 "Roster: Banks",
                 "Bank capacity overview across your roster.",
                 " ",
-                "Shows tab fill levels for character banks, the Warband Bank, and Guild Banks.",
+                EmpireManager.HAS_WARBAND_BANK
+                        and "Shows tab fill levels for character banks, the Warband Bank, and Guild Banks."
+                    or "Shows tab fill levels for character banks and Guild Banks.",
                 "Color codes the bars by how full each tab is.",
             },
             Professions = {
@@ -648,7 +727,9 @@ function EmpireManagerFrameMixin:OnLoad()
             },
             Categories = {
                 "Roster: Categories",
-                "Non-profession storage targets (Pets, PvP, Lumber, Housing, Equipment, Recipes, Consumables, Item Enhancements).",
+                EmpireManager.HAS_RETAIL_CONTENT
+                        and "Non-profession storage targets (Pets, PvP, Lumber, Housing, Equipment, Recipes, Consumables, Item Enhancements)."
+                    or "Non-profession storage targets (PvP, Equipment, Recipes, Consumables, Item Enhancements).",
                 " ",
                 "Each category shows its configured storage destinations.",
                 "The fill bar aggregates the total storage capacity across all destinations assigned to that category.",
@@ -657,7 +738,9 @@ function EmpireManagerFrameMixin:OnLoad()
                 "Roster: Roles",
                 "Characters grouped by assigned role.",
                 " ",
-                "Roles: Artisan, Auctioneer, Gatherer, Banker, Lockpicker, Zookeeper, PvPer.",
+                EmpireManager.HAS_RETAIL_CONTENT
+                        and "Roles: Artisan, Auctioneer, Gatherer, Banker, Lockpicker, Zookeeper, PvPer."
+                    or "Roles: Artisan, Auctioneer, Gatherer, Banker, Lockpicker, PvPer.",
                 "Assign roles in the Character config panel. Storage destinations require a Banker.",
             },
         },
@@ -712,23 +795,27 @@ function EmpireManagerFrameMixin:OnLoad()
         restock = { page = self.RestockPage, mixin = EMRestockPageMixin },
         about = { page = self.AboutPage, mixin = EMAboutPageMixin },
         map = { page = self.MapPage, mixin = EMMapPageMixin },
+        wq = { page = self.WQPage, mixin = EMWQPageMixin },
         roster = { page = self.RosterPage, mixin = EMRosterPageMixin },
     }
     for tabKey, info in pairs(nativePages) do
-        self:SetTabCallback(self.tabIDs[tabKey], function()
-            EmpireManager.activeTab = tabKey
-            local page = info.page
-            if not page._nativeInit then
-                Mixin(page, info.mixin)
-                page:OnLoad()
-                page._nativeInit = true
-            end
-            page:OnShow()
-            infoBtn:SetShown(TAB_HELP[tabKey] ~= nil)
-        end)
-        self:SetTabDeselectCallback(self.tabIDs[tabKey], function()
-            EmpireManager.activeTab = nil
-        end)
+        -- A tab this client doesn't have (World Quests on Forever) has no ID.
+        if self.tabIDs[tabKey] then
+            self:SetTabCallback(self.tabIDs[tabKey], function()
+                EmpireManager.activeTab = tabKey
+                local page = info.page
+                if not page._nativeInit then
+                    Mixin(page, info.mixin)
+                    page:OnLoad()
+                    page._nativeInit = true
+                end
+                page:OnShow()
+                infoBtn:SetShown(TAB_HELP[tabKey] ~= nil)
+            end)
+            self:SetTabDeselectCallback(self.tabIDs[tabKey], function()
+                EmpireManager.activeTab = nil
+            end)
+        end
     end
 
     -- Initialize ScrollBox for characters grid

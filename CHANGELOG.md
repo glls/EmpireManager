@@ -1,5 +1,36 @@
 # Changelog
 
+## [2.0.0] - 2026-11-28
+
+### WoW Forever
+
+- **EmpireManager now runs on WoW Forever.** The same addon loads on both clients. Retail is unchanged.
+- **Characters show as "Name Surname",** with the ruleset (Normal, PvP, Roleplay, Hardcore) where retail shows the realm, so two characters with the same first name stay apart. A Banker on another ruleset can't receive mail, so Triage keeps those items with "Banker unreachable".
+- **Forever's bank works:** the main bank plus the bank bag slots. There is no Warband bank, so its options are gone from Triage, storage rules, Restock, the Group Mover, the Sidecar Gold tab and the Setup Wizard.
+- **Retail-only features are hidden:** World Quests, the weekly Knowledge tracker, the expansion filter in storage rules, Inscription, Jewelcrafting, Archaeology, the Zookeeper role, and the Warbound equipment, Lumber, Housing and Pets categories.
+- **First Aid** is a secondary profession, with a Recipes > First Aid subcategory for First Aid manuals. Venom sacs go to First Aid.
+- **Mage Scrolls storage category,** with two subcategories: Comprehension (scrolls that require Comprehension) and Consumable (Mage-only scrolls like Scroll of Frog Familiar). A Mage always keeps them. Other scrolls go to Consumables.
+- **Waylaid Crates storage category,** with a subcategory per crate type (Herbs, Ore, Ingots, Textiles, Fabrics, Curiosities, Parts), so each crate can go to the alt with that profession. Without a crate rule, crates stay in your bags.
+- **Merchant's Favor** shows in the character panel's Gold tab, for every character.
+- **Simple Wood and Flint and Tinder stay in your bags** on every character, so anyone can light a campfire.
+- **Consumables also covers** armor kits, Draughts, Devices and Temporary items.
+- **Armor type by level:** before level 40, Warriors and Paladins wear Mail, Hunters and Shamans Leather. Triage keeps Plate or Mail pieces for later instead of marking them unusable.
+- **Lighter armor is not sold for its armor type,** since a cloth piece with Strength can be worth wearing. It is only compared against a piece of the same armor type in that slot. Armor your class can never wear is still sold.
+- **Bows, guns, crossbows, wands, thrown weapons and relics** compare against the Ranged slot, not the main hand.
+- **Keep Above iLvl** goes up to 100.
+- **Roster > Info** lists only Forever's classes and races, with High Order Skyborne and Windshaper Skyborne.
+- **The selected tab stands out** on the main window, Triage and Roster, as on retail.
+
+### Added
+
+- (Retail) **World Quests tab.** Lists the gold world quests and which of your characters can still do them, with a WQ column on the dashboard for world quests left per character. Special Assignments show as locked, open or done per character, with an estimated gold reward. World boss quests are marked with a skull.
+- (Retail) **Gold from World Quests** in the About tab statistics.
+
+### Fixed
+
+- **The Default Vendor Threshold now applies to gear.** It never vendored any piece before. White gear at or below the threshold is vendored, including soulbound white gear with a lower item level than what you wear in that slot. An empty slot or an equal or higher item level keeps it, since low-level characters still wear whites. Profession tools like a Mining Pick are never vendored by it, and storage rules still win.
+- **The favorite mount list shows only mounts this character can use.** Other classes' mounts, and race or profession mounts the character can't ride, no longer appear. Mounts limited to a place, like the Qiraji Battle Tanks or Seahorses, stay.
+
 ## [1.3.0] - 2026-10-31
 
 ### Added

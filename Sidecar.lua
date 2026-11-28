@@ -214,7 +214,8 @@ function EMSidecarMixin:InitTabSystem()
         },
         [3] = {
             "Gold",
-            "Gold held in bags and the Warband Bank, plus auto-balance settings.",
+            EmpireManager.HAS_WARBAND_BANK and "Gold held in bags and the Warband Bank, plus auto-balance settings."
+                or "Gold held in bags, and Merchant's Favor.",
         },
         [4] = {
             "Notes",
@@ -570,6 +571,17 @@ function EMSidecarMixin:BuildAssignments(content, y, entry, guid, isCurrentChar)
 end
 
 local MOUNT_FMT = "|T%s:14:14|t %s"
+
+-- "Requires %s" (ITEM_REQ_SKILL) as a Lua pattern, matching the mount usability
+-- reasons for class, race and profession ("Requires Warlock", "Requires Paladin,
+-- Draenei", "Requires Tailoring (1)", measured on retail). Place reasons such as
+-- "You can't use that here." (Ahn'Qiraj) or the underwater one do not match.
+local MOUNT_REQUIRES_PATTERN
+do
+    local s = (ITEM_REQ_SKILL or "Requires %s"):gsub("%%%d*%$?s", "\1")
+    s = s:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("\1", ".+")
+    MOUNT_REQUIRES_PATTERN = "^" .. s
+end
 local MOUNT_NONE = "None (random favorite)"
 
 local function MountFirstLetter(name)
@@ -596,11 +608,31 @@ function EMSidecarMixin:BuildMountPicker(content, y, entry)
         picks[mountID] = not picks[mountID] or nil
         entry.favMounts = next(picks) and picks or nil
     end
+    -- Forever: drop other classes' mounts (CLASS_MOUNTS), by this panel's character.
+    -- Logged-in character's own panel: also drop mounts the game says it can't use
+    -- for a "Requires ..." reason (class, race, profession). Place limits keep them.
+    -- Alts can't be asked, so their panels rely on CLASS_MOUNTS only.
+    local classMounts = EmpireManager.CLASS_MOUNTS
+    local isCurrent = EmpireManager.playerGUID ~= nil
+        and entry == EmpireManager.db.global.registry[EmpireManager.playerGUID]
+    local function fitsClass(mountID)
+        local cls = classMounts and classMounts[mountID]
+        if cls and cls ~= entry.class then
+            return false
+        end
+        if isCurrent and C_MountJournal.GetMountUsabilityByID then
+            local usable, reason = C_MountJournal.GetMountUsabilityByID(mountID, false)
+            if not usable and type(reason) == "string" and reason:find(MOUNT_REQUIRES_PATTERN) then
+                return false
+            end
+        end
+        return true
+    end
     local function sortedPicks()
         local list = {}
         for mountID in pairs(entry.favMounts or {}) do
             local name, _, icon, _, _, _, _, _, _, hideOnChar, isCollected = C_MountJournal.GetMountInfoByID(mountID)
-            if name and isCollected and hideOnChar ~= true then
+            if name and isCollected and hideOnChar ~= true and fitsClass(mountID) then
                 list[#list + 1] = { id = mountID, name = name, icon = icon }
             end
         end
@@ -670,7 +702,7 @@ function EMSidecarMixin:BuildMountPicker(content, y, entry)
         local picked, byLetter, letters = {}, {}, {}
         for _, mountID in ipairs(C_MountJournal.GetMountIDs()) do
             local name, _, icon, _, _, _, _, _, _, hideOnChar, isCollected = C_MountJournal.GetMountInfoByID(mountID)
-            if name and isCollected and hideOnChar ~= true then
+            if name and isCollected and hideOnChar ~= true and fitsClass(mountID) then
                 local m = { id = mountID, name = name, icon = icon }
                 if isPicked(mountID) then
                     picked[#picked + 1] = m
@@ -763,7 +795,6 @@ function EMSidecarMixin:KnowledgeHover(parent, rowY, d, state, since)
 end
 
 function EMSidecarMixin:BuildDetails(content, y, entry, guid)
-    local RACE_NAMES = EmpireManager.RACE_NAMES
     local parent = content
 
     -- Divider above every heading; the unlabelled Identity rows open the tab.
@@ -808,7 +839,7 @@ function EMSidecarMixin:BuildDetails(content, y, entry, guid)
     addRow("Class", specLine, cc and cc.r or 0.8, cc and cc.g or 0.8, cc and cc.b or 0.8)
 
     -- Race & Faction on one row
-    local raceStr = RACE_NAMES[entry.race] or entry.race or "?"
+    local raceStr = entry.race and EmpireManager:RaceLabel(entry.race, entry.faction) or "?"
     local raceFaction = raceStr
     if entry.faction and entry.faction ~= "" then
         raceFaction = raceStr .. "  |cff888888·|r  " .. entry.faction
@@ -997,7 +1028,8 @@ function EMSidecarMixin:BuildGold(content, y, entry, _guid, isCurrentChar)
         lbl:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -y)
         lbl:SetText(label)
         local val = self:Text(parent)
-        val:SetPoint("TOPLEFT", parent, "TOPLEFT", 120, -y)
+        -- Value column at 120; a longer label ("Merchant's Favor") pushes it right.
+        val:SetPoint("TOPLEFT", parent, "TOPLEFT", math.max(120, 12 + lbl:GetStringWidth() + 8), -y)
         val:SetText(value)
         val:SetTextColor(1, 1, 1)
         y = y + LINE_HEIGHT
@@ -1007,6 +1039,18 @@ function EMSidecarMixin:BuildGold(content, y, entry, _guid, isCurrentChar)
     -- Bags: live money for the logged-in character, last snapshot for others.
     local bagsGold = isCurrentChar and GetMoney() or (entry.gold or 0)
     addRow("Bags", FormatMoneyGSC(bagsGold))
+    -- No Warband bank (Forever): bag gold only, no Warband row or Auto-Balance.
+    if not EmpireManager.HAS_WARBAND_BANK then
+        -- Merchant's Favor (Forever currency): live for the logged-in character,
+        -- last snapshot for others.
+        if EmpireManager.IS_FOREVER then
+            local info = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo(EmpireManager.MERCHANTS_FAVOR_ID)
+            local qty = (isCurrentChar and info and info.quantity) or entry.merchantsFavor or 0
+            local icon = info and info.iconFileID
+            addRow("Merchant's Favor", (icon and string.format("|T%d:14:14|t ", icon) or "") .. qty)
+        end
+        return y
+    end
     -- Warband Bank gold is account-wide (shared pool), snapshotted on bank open.
     addRow("Warband", FormatMoneyGSC(EmpireManager.db.global.warbandGold or 0))
 

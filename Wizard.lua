@@ -42,8 +42,8 @@ local TEMPLATES = {
 }
 
 -- Categories assigned by the stash_gear_recipes template. Covers every
--- non-profession storage category plus the three secondary professions
--- (Cooking, Fishing, Archaeology), so a starter setup leaves nothing
+-- non-profession storage category plus the secondary professions
+-- (Cooking, Fishing, Archaeology; First Aid on Forever), so a starter setup leaves nothing
 -- orphaned. Users can always edit or delete the secondary rules later.
 local STASH_CATEGORIES = {
     "equipment_boe",
@@ -59,7 +59,43 @@ local STASH_CATEGORIES = {
     "cooking",
     "fishing",
     "archaeology",
+    "firstaid", -- Forever only; dropped below on retail
 }
+
+-- Forever: keep only categories that client lists (no Warbound equipment, battle
+-- pets, lumber, housing or Archaeology there, see Utils.lua), and drop the Warband
+-- choice. Split by Expansion needs both a Warband bank and expansions, so it goes;
+-- the two shared-bank templates stay with Guild Bank (and Character Bank).
+do
+    local shown = {}
+    for _, info in ipairs(EmpireManager.PROF_DISPLAY) do
+        shown[info.key] = true
+    end
+    for _, info in ipairs(EmpireManager.STORAGE_CATEGORY_DISPLAY) do
+        shown[info.key] = true
+    end
+    for i = #STASH_CATEGORIES, 1, -1 do
+        if not shown[STASH_CATEGORIES[i]] then
+            table.remove(STASH_CATEGORIES, i)
+        end
+    end
+    if not EmpireManager.HAS_WARBAND_BANK then
+        for i = #TEMPLATES, 1, -1 do
+            local t = TEMPLATES[i]
+            if t.key == "hybrid" then
+                table.remove(TEMPLATES, i)
+            elseif t.key == "guild_warband" then
+                t.label = "Guild Bank"
+                t.desc = "Send everything to a single Guild Bank. Pick the Guild on the next screen."
+            elseif t.key == "stash_gear_recipes" then
+                t.desc =
+                    "Send Equipment, Recipes, Consumables, Item Enhancements, PvP, Cooking, Fishing, and First Aid to a single shared Bank."
+            end
+        end
+    end
+end
+-- Shared-bank destination picked by default: Warband where it exists.
+local DEFAULT_SHARED_DEST = EmpireManager.HAS_WARBAND_BANK and "warband" or "guild"
 
 -------------------------------------------------------------------------------
 -- Helpers
@@ -363,7 +399,7 @@ local function GenerateRules(state)
             }
         end
     elseif template == "guild_warband" then
-        local dest = state.dest or "warband"
+        local dest = state.dest or DEFAULT_SHARED_DEST
         if dest == "guild" and (not state.guild or state.guild == "") then
             return rules
         end
@@ -389,7 +425,7 @@ local function GenerateRules(state)
             end
         end
     elseif template == "stash_gear_recipes" then
-        local dest = state.dest or "warband"
+        local dest = state.dest or DEFAULT_SHARED_DEST
         if dest == "guild" and (not state.guild or state.guild == "") then
             return rules
         end
@@ -678,7 +714,7 @@ function EMWizardMixin:RenderStep2()
 
     if tmpl == "guild_warband" or tmpl == "stash_gear_recipes" then
         if not self._state.dest then
-            self._state.dest = "warband"
+            self._state.dest = DEFAULT_SHARED_DEST
         end
 
         local destLabel = BodyText(self, "GameFontNormal")
@@ -686,10 +722,11 @@ function EMWizardMixin:RenderStep2()
         destLabel:SetText("Destination:")
         destLabel:SetTextColor(1, 0.82, 0)
 
-        local destOptions = {
-            { key = "warband", text = "Warband Bank" },
-            { key = "guild",   text = "Guild Bank" },
-        }
+        local destOptions = {}
+        if EmpireManager.HAS_WARBAND_BANK then
+            destOptions[#destOptions + 1] = { key = "warband", text = "Warband Bank" }
+        end
+        destOptions[#destOptions + 1] = { key = "guild", text = "Guild Bank" }
         if tmpl == "stash_gear_recipes" then
             destOptions[#destOptions + 1] = { key = "char", text = "Character Bank" }
         end
@@ -1111,7 +1148,9 @@ function EMWizardMixin:RenderStep5()
             destText = "the Warband Bank"
         end
         summaryText = string.format(
-            "%s\nEquipment, Recipes, Consumables, Item Enhancements, Pets, PvP, Lumber, Housing, and the secondary Professions route to %s.",
+            EmpireManager.HAS_RETAIL_CONTENT
+                    and "%s\nEquipment, Recipes, Consumables, Item Enhancements, Pets, PvP, Lumber, Housing, and the secondary Professions route to %s."
+                or "%s\nEquipment, Recipes, Consumables, Item Enhancements, PvP, and the secondary Professions route to %s.",
             headLine,
             destText
         )

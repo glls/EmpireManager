@@ -5,7 +5,9 @@
     <!-- ================================================================== -->
     <!-- Wardrobe-style top tab (smaller font + tighter padding)           -->
     <!-- ================================================================== -->
-    <Button name="EMTopTabTemplate" inherits="TabSystemTopButtonTemplate" virtual="true">
+    <!-- EMTopTabArtMixin keeps the selected art at full height on Forever
+         (see Dashboard.lua, same fix as EMBottomTabTemplate). -->
+    <Button name="EMTopTabTemplate" inherits="TabSystemTopButtonTemplate" mixin="EMTopTabArtMixin" virtual="true">
         <KeyValues>
             <KeyValue key="selectedFontObject" value="GameFontHighlight" type="string"/>
             <KeyValue key="unselectedFontObject" value="GameFontNormal" type="string"/>
@@ -20,6 +22,11 @@
          EMTopTabMixin overrides UpdateTabWidth to size tabs to their label,
          dropping the side-art width floor so 5 tabs fit the narrow sidecar. -->
     <Button name="EMCompactTabTemplate" inherits="EMTopTabTemplate" mixin="EMTopTabMixin" virtual="true"/>
+
+    <!-- Bottom tab (main window and Triage): Blizzard's bottom tab, with
+         EMBottomTabMixin keeping the selected art at full height on Forever
+         (see Dashboard.lua). -->
+    <Button name="EMBottomTabTemplate" inherits="TabSystemButtonTemplate" mixin="EMBottomTabMixin" virtual="true"/>
 
     <!-- ================================================================== -->
     <!-- Character Row Template (used by ScrollBox pool)                    -->
@@ -72,6 +79,52 @@
             <Layer level="HIGHLIGHT">
                 <Texture parentKey="Highlight" alphaMode="ADD" setAllPoints="true">
                     <Color r="1" g="1" b="1" a="0.08"/>
+                </Texture>
+            </Layer>
+        </Layers>
+    </Button>
+
+    <!-- World Quests: one WQ row under a character header -->
+    <Button name="EMWQChildRowTemplate" inherits="EMMapRowTemplate" virtual="true"/>
+
+    <!-- Foldable header row (Reputation panel art: Options_ListExpand) -->
+    <Button name="EMWQHeaderTemplate" virtual="true" registerForClicks="LeftButtonUp">
+        <Size x="1" y="26"/>
+        <Layers>
+            <Layer level="BACKGROUND">
+                <Texture parentKey="Left" atlas="Options_ListExpand_Left" useAtlasSize="true">
+                    <Anchors>
+                        <Anchor point="TOPLEFT"/>
+                    </Anchors>
+                </Texture>
+                <Texture parentKey="Right" atlas="Options_ListExpand_Right" useAtlasSize="true">
+                    <Anchors>
+                        <Anchor point="TOPRIGHT"/>
+                    </Anchors>
+                </Texture>
+                <Texture parentKey="Middle" atlas="_Options_ListExpand_Middle" useAtlasSize="false">
+                    <Anchors>
+                        <Anchor point="TOPLEFT" relativeKey="$parent.Left" relativePoint="TOPRIGHT"/>
+                        <Anchor point="BOTTOMRIGHT" relativeKey="$parent.Right" relativePoint="BOTTOMLEFT"/>
+                    </Anchors>
+                </Texture>
+            </Layer>
+            <Layer level="HIGHLIGHT">
+                <Texture parentKey="HighlightLeft" atlas="Options_ListExpand_Left" useAtlasSize="true" alphaMode="ADD" alpha="0.4">
+                    <Anchors>
+                        <Anchor point="TOPLEFT"/>
+                    </Anchors>
+                </Texture>
+                <Texture parentKey="HighlightRight" atlas="Options_ListExpand_Right" useAtlasSize="true" alphaMode="ADD" alpha="0.4">
+                    <Anchors>
+                        <Anchor point="TOPRIGHT"/>
+                    </Anchors>
+                </Texture>
+                <Texture parentKey="HighlightMiddle" atlas="_Options_ListExpand_Middle" useAtlasSize="false" alphaMode="ADD" alpha="0.4">
+                    <Anchors>
+                        <Anchor point="TOPLEFT" relativeKey="$parent.HighlightLeft" relativePoint="TOPRIGHT"/>
+                        <Anchor point="BOTTOMRIGHT" relativeKey="$parent.HighlightRight" relativePoint="BOTTOMLEFT"/>
+                    </Anchors>
                 </Texture>
             </Layer>
         </Layers>
@@ -293,6 +346,7 @@
                 <KeyValues>
                     <KeyValue key="minTabWidth" value="100" type="number"/>
                     <KeyValue key="maxTabWidth" value="200" type="number"/>
+                    <KeyValue key="tabTemplate" value="EMBottomTabTemplate" type="string"/>
                 </KeyValues>
                 <Anchors>
                     <Anchor point="TOPLEFT" relativePoint="BOTTOMLEFT" x="11" y="2"/>
@@ -736,6 +790,100 @@
                                     </Frame>
                                 </Frames>
                             </ScrollFrame>
+                        </Frames>
+                    </Frame>
+                </Frames>
+            </Frame>
+
+            <!-- ========================================================== -->
+            <!-- Page: World Quests (same layout as the Map page)           -->
+            <!-- ========================================================== -->
+            <Frame parentKey="WQPage" parentArray="Pages" hidden="true">
+                <Anchors>
+                    <Anchor point="TOPLEFT" x="4" y="-32"/>
+                    <Anchor point="BOTTOMRIGHT" x="-6" y="5"/>
+                </Anchors>
+                <Frames>
+                    <!-- Title bar (same pattern as the Map page) -->
+                    <Frame parentKey="TitleBar">
+                        <Size y="24"/>
+                        <Anchors>
+                            <Anchor point="TOPLEFT" x="0" y="-2"/>
+                            <Anchor point="TOPRIGHT" x="-20" y="-2"/>
+                        </Anchors>
+                        <Layers>
+                            <Layer level="ARTWORK">
+                                <FontString parentKey="Text" inherits="GameFontNormalMed1"
+                                            text="Gold World Quests" justifyH="CENTER">
+                                    <Anchors>
+                                        <Anchor point="CENTER" x="26" y="0"/>
+                                    </Anchors>
+                                </FontString>
+                            </Layer>
+                        </Layers>
+                    </Frame>
+
+                    <!-- Totals + Refresh, filled in Lua -->
+                    <Frame parentKey="BottomBar">
+                        <Size y="24"/>
+                        <Anchors>
+                            <Anchor point="BOTTOMLEFT" y="3"/>
+                            <Anchor point="BOTTOMRIGHT" y="3"/>
+                        </Anchors>
+                    </Frame>
+
+                    <Frame parentKey="Inset" useParentLevel="true">
+                        <Anchors>
+                            <Anchor point="TOPLEFT" relativeKey="$parent.TitleBar"
+                                    relativePoint="BOTTOMLEFT" x="0" y="-8"/>
+                            <Anchor point="BOTTOMRIGHT" relativeKey="$parent.BottomBar"
+                                    relativePoint="TOPRIGHT" x="-20" y="1"/>
+                        </Anchors>
+                        <Layers>
+                            <Layer level="BACKGROUND">
+                                <Texture parentKey="Background" atlas="auctionhouse-background-index">
+                                    <Anchors>
+                                        <Anchor point="TOPLEFT" x="3" y="-22"/>
+                                        <Anchor point="BOTTOMRIGHT" x="-3" y="3"/>
+                                    </Anchors>
+                                </Texture>
+                            </Layer>
+                        </Layers>
+                        <Frames>
+                            <Frame parentKey="NineSlice" useParentLevel="true" inherits="NineSlicePanelTemplate">
+                                <Anchors>
+                                    <Anchor point="TOPLEFT" x="0" y="-19"/>
+                                    <Anchor point="BOTTOMRIGHT"/>
+                                </Anchors>
+                            </Frame>
+                            <Frame parentKey="HeaderContainer">
+                                <Size y="19"/>
+                                <Anchors>
+                                    <Anchor point="TOPLEFT" x="4" y="-1"/>
+                                    <Anchor point="TOPRIGHT" x="-4" y="-1"/>
+                                </Anchors>
+                            </Frame>
+                            <Frame parentKey="ScrollBox" inherits="WowScrollBoxList">
+                                <Anchors>
+                                    <Anchor point="TOPLEFT"
+                                            relativeKey="$parent.HeaderContainer"
+                                            relativePoint="BOTTOMLEFT" x="0" y="-6"/>
+                                    <Anchor point="RIGHT"
+                                            relativeKey="$parent.HeaderContainer"
+                                            relativePoint="RIGHT"/>
+                                    <Anchor point="BOTTOM" x="0" y="3"/>
+                                </Anchors>
+                            </Frame>
+                            <EventFrame parentKey="ScrollBar" inherits="MinimalScrollBar">
+                                <Anchors>
+                                    <Anchor point="TOPLEFT"
+                                            relativeKey="$parent.ScrollBox"
+                                            relativePoint="TOPRIGHT" x="9" y="0"/>
+                                    <Anchor point="BOTTOMLEFT"
+                                            relativeKey="$parent.ScrollBox"
+                                            relativePoint="BOTTOMRIGHT" x="9" y="4"/>
+                                </Anchors>
+                            </EventFrame>
                         </Frames>
                     </Frame>
                 </Frames>
@@ -1431,6 +1579,7 @@
                 <KeyValues>
                     <KeyValue key="minTabWidth" value="70" type="number"/>
                     <KeyValue key="maxTabWidth" value="130" type="number"/>
+                    <KeyValue key="tabTemplate" value="EMBottomTabTemplate" type="string"/>
                 </KeyValues>
                 <Anchors>
                     <Anchor point="TOPLEFT" relativePoint="BOTTOMLEFT" x="8" y="2"/>

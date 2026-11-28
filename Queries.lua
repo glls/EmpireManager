@@ -135,7 +135,7 @@ function EmpireManager:FilterRegistry(filterState)
             end
             if entry.race then
                 haystack[#haystack + 1] = entry.race:lower()
-                local raceName = (self.RACE_NAMES and self.RACE_NAMES[entry.race]) or ""
+                local raceName = self.RaceLabel and self:RaceLabel(entry.race, entry.faction) or ""
                 if raceName ~= "" then
                     haystack[#haystack + 1] = raceName:lower()
                 end
@@ -223,6 +223,10 @@ EmpireManager.SORT_KEYS = {
         return n
     end,
 
+    wq = function(e)
+        local left = EmpireManager:GetWQLeft(e)
+        return left and #left or -1
+    end,
     level = function(e)
         return e.level or 0
     end,
