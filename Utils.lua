@@ -1858,6 +1858,22 @@ if not EmpireManager.HAS_RETAIL_CONTENT then
     for itemID in pairs(EmpireManager.CAMPFIRE_ITEMS) do
         EmpireManager.PROF_ITEM_OVERRIDES[itemID] = { "cooking" }
     end
+
+    -- Profession tools: no-bind weapons that work from the bags, so triage always
+    -- keeps them (TriageLogic.lua) instead of mailing them to the Auctioneer.
+    -- By itemID: weapon 2/14 "Miscellaneous" may hold more than tools. Fishing
+    -- poles need no entry: the rule matches their own subclass, 2/20.
+    EmpireManager.PROFESSION_TOOL_ITEMS = {
+        [2901] = true, -- Mining Pick
+        [5956] = true, -- Blacksmith Hammer
+        [7005] = true, -- Skinning Knife
+    }
+
+    -- Mage scrolls that are not Consumable 0/4 (IsMageScroll, TriageLogic.lua). By
+    -- itemID because what else is in 0/8 "Other" with a class line is not measured.
+    EmpireManager.MAGE_SCROLL_ITEMS = {
+        [213550] = true, -- Scroll of Polymorph: Odd Melon
+    }
 else
     -- Retail: hide what only Forever has. First Aid was removed from the game;
     -- Mage Scrolls (Comprehension) and Waylaid Crates do not exist there.

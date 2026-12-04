@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1] - 2026-12-03
+
+### Fixed
+
+- (Forever) **Fishing poles, Mining Picks, Blacksmith Hammers and Skinning Knives stay in your bags** on every character. Triage mailed them to your Auctioneer.
+- (Forever) **Mage spell scrolls like Scroll of Cryoblast follow your Mage Scrolls rule.** Triage kept them as "Equipment token".
+
 ## [2.0.0] - 2026-11-28
 
 ### WoW Forever

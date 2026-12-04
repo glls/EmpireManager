@@ -412,11 +412,15 @@ end
 -- Returns the Mage Scrolls subcategory key ("comprehension" or "consumable"),
 -- or false when the item is not a Mage scroll.
 local function IsMageScroll(item)
-    if not EmpireManager.IS_FOREVER or not item or item.itemClassID ~= 0 or item.itemSubClassID ~= 4 then
+    if not EmpireManager.IS_FOREVER or not item or item.itemClassID ~= 0 then
         return false
     end
     local id = item.itemID
     if not id then
+        return false
+    end
+    -- MAGE_SCROLL_ITEMS: Mage scrolls outside 0/4. The tooltip still decides the kind.
+    if item.itemSubClassID ~= 4 and not EmpireManager.MAGE_SCROLL_ITEMS[id] then
         return false
     end
     local cached = mageScrollCache[id]
@@ -2032,13 +2036,28 @@ function EmpireManager:_ClassifyItemInner(item, entry)
         return CAT_KEEP, "Campfire item"
     end
 
+    -- WoW Forever: fishing poles (weapon 2/20) and profession tools stay on every
+    -- character. They are equippable with no bind, so the Auctioneer rule (B.4)
+    -- would mail them. Retail has profession slots for them.
+    local tools = EmpireManager.PROFESSION_TOOL_ITEMS
+    if tools then
+        if item.itemClassID == ITEM_CLASS_WEAPON and item.itemSubClassID == 20 then
+            return CAT_KEEP, "Fishing pole"
+        end
+        if item.itemID and tools[item.itemID] then
+            return CAT_KEEP, "Profession tool"
+        end
+    end
+
     -- Equipment-token guard: items classed as Consumables (classID 0) that are
     -- really "right-click for a piece of gear" tokens (BfA Unsullied set, etc.).
     -- They carry a "Use:" line AND a "Classes:" restriction, which real
     -- consumables never do. Without this they match the consumables subclass map
     -- (0/8 "Other") and get mailed to a consumables banker, which is wrong - the
     -- player should keep the token and open it. Keep in bags.
-    if item.isEquipToken and item.itemClassID == 0 then
+    -- Forever Mage scrolls ("Classes: Mage" spell scrolls) carry both lines too, but
+    -- they follow the Mage Scrolls storage rules.
+    if item.isEquipToken and item.itemClassID == 0 and not IsMageScroll(item) then
         return CAT_KEEP, "Equipment token (right-click to open)"
     end
 
