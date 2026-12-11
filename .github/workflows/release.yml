@@ -23,6 +23,32 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Release guard (dev repo CLAUDE.md "Branches & Versions"): the tag must be
+      # v + the TOC version, and sit on the branch of its channel: alpha tags on
+      # alpha, beta tags on beta, plain tags on main. Same alpha/beta rule as the
+      # packager (case-insensitive, anywhere in the tag). Fails before any upload.
+      - name: Check tag, version and branch
+        run: |
+          tag="$GITHUB_REF_NAME"
+          toc_version="$(grep -E '^##[[:space:]]*Version:' EmpireManager.toc | head -n1 | sed -E 's/^##[[:space:]]*Version:[[:space:]]*//' | tr -d '[:space:]')"
+          if [ "$tag" != "v$toc_version" ]; then
+            echo "::error::Tag $tag does not match EmpireManager.toc ## Version ($toc_version)."
+            exit 1
+          fi
+          if ! printf '%s' "$toc_version" | grep -qiE '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)[0-9]+)?$'; then
+            echo "::error::Version $toc_version is not X.Y.Z, X.Y.Z-alphaN or X.Y.Z-betaN."
+            exit 1
+          fi
+          case "$(printf '%s' "$tag" | tr '[:upper:]' '[:lower:]')" in
+            *alpha*) branch=alpha ;;
+            *beta*)  branch=beta ;;
+            *)       branch=main ;;
+          esac
+          if ! git branch -r --contains "$GITHUB_SHA" --format='%(refname:short)' | grep -qx "origin/$branch"; then
+            echo "::error::Tag $tag must point to a commit on branch $branch."
+            exit 1
+          fi
+
       - name: Extract release changelog
         run: |
           awk '/^## \[/ { if (found) exit; found=1 } found { print }' CHANGELOG.md > .release-changelog.md
