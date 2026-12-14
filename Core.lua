@@ -997,6 +997,34 @@ function EmpireManager:OnInitialize()
     self:ChatMsg("EmpireManager loaded")
 end
 
+-- Forever only: load the EmpireManager_Guild module (LoadOnDemand). Silent when
+-- it is missing or unticked in the AddOns list; prints the reason only when it
+-- is enabled but fails to load. Waits for combat to end. Only for a character in
+-- a guild: PLAYER_GUILD_UPDATE calls this again on joining one (and covers an
+-- IsInGuild that is still false at login). Leaving a guild keeps it loaded until
+-- the next login (an addon cannot unload).
+local GUILD_MODULE = "EmpireManager_Guild"
+local GUILD_MODULE_SILENT = { MISSING = true, DISABLED = true }
+
+function EmpireManager:LoadGuildModule()
+    if not self.IS_FOREVER or not IsInGuild() or C_AddOns.IsAddOnLoaded(GUILD_MODULE) then
+        return
+    end
+    if InCombatLockdown() then
+        self:RegisterEvent("PLAYER_REGEN_ENABLED", function()
+            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+            self:LoadGuildModule()
+        end)
+        return
+    end
+    local ok, loaded, reason = pcall(C_AddOns.LoadAddOn, GUILD_MODULE)
+    if not ok then
+        self:ChatMsg(string.format("%s failed to load: %s", GUILD_MODULE, tostring(loaded)), true)
+    elseif not loaded and not GUILD_MODULE_SILENT[reason] then
+        self:ChatMsg(string.format("%s not loaded: %s", GUILD_MODULE, tostring(reason)), true)
+    end
+end
+
 function EmpireManager:OnEnable()
     local guid = UnitGUID("player")
     self.playerGUID = guid -- cache for event handlers (never changes per session)
@@ -1049,6 +1077,8 @@ function EmpireManager:OnEnable()
     self:RegisterEvent("QUEST_TURNED_IN")
     self:RegisterEvent("QUEST_ACCEPTED")
     self:RegisterEvent("CURRENCY_DISPLAY_UPDATE")
+
+    self:LoadGuildModule()
 
     -- Request playtime (async → triggers TIME_PLAYED_MSG). Silent variant suppresses
     -- Blizzard's chat output for our request; user-typed /played still prints normally.
@@ -1267,6 +1297,14 @@ function EmpireManager:SlashHandler(input)
         -- Reagents -> <profession> with "Current Expansion Only".
         local _, gsub = self:GetArgs(input, 2)
         self:_GenRestockData(gsub and gsub:lower() or nil)
+    elseif cmd == "guild" and self.IS_FOREVER then
+        -- Guild module (load on demand): its own report, or a hint when it is not loaded.
+        local ok, guild = pcall(self.GetModule, self, "Guild", true)
+        if ok and guild and guild.SlashCommand then
+            guild:SlashCommand()
+        else
+            self:ChatMsg("EmpireManager: Guild is not loaded.", true)
+        end
     elseif cmd == "help" then
         self:ChatMsg("|cffffcc00Available commands:|r", true)
         for _, c in ipairs(EmpireManager.SLASH_COMMANDS) do
@@ -2864,6 +2902,8 @@ function EmpireManager:FlushBankSnapshot(fromScan)
 end
 
 function EmpireManager:PLAYER_GUILD_UPDATE()
+    -- Forever: load the Guild module once the character is in a guild.
+    self:LoadGuildModule()
     local guid = self.playerGUID
     local entry = self.db.global.registry[guid]
     if not entry then

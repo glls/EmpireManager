@@ -59,7 +59,8 @@ local function BuildDestSlots(ctx, itemID)
     local partials, empties = {}, {}
     local first, last = ctx.ContainerRange()
     for container = first, last do
-        local numSlots = ctx.GetNumSlots(container)
+        -- A special bag in a bank bag slot takes only matching items (ItemFitsBag).
+        local numSlots = (not ctx.ItemFits or ctx.ItemFits(itemID, container)) and ctx.GetNumSlots(container) or 0
         for slot = 1, numSlots do
             local info = ctx.GetItemInfo(container, slot)
             if not info then
@@ -145,17 +146,15 @@ end
 
 -- Free bag slots that can receive `itemID`, partials first (top up an existing
 -- stack before consuming an empty slot), then empties. Same shape/semantics as
--- BuildDestSlots, but over bags 0-5. Reagent-bag placement: a crafting reagent
--- may use bag 5, anything else may not.
+-- BuildDestSlots, but over bags 0-5, each only when the item fits it (ItemFitsBag).
 local function BuildBagDestSlots(itemID)
     local maxStack = (select(8, C_Item.GetItemInfo(itemID))) or 1
     if maxStack < 1 then
         maxStack = 1
     end
-    local isReagent = select(17, C_Item.GetItemInfo(itemID)) and true or false
     local partials, empties = {}, {}
     for bag = 0, 5 do
-        if bag ~= 5 or isReagent then
+        if EmpireManager:ItemFitsBag(itemID, bag) then
             local numSlots = C_Container.GetContainerNumSlots(bag) or 0
             for slot = 1, numSlots do
                 local info = C_Container.GetContainerItemInfo(bag, slot)
@@ -1193,7 +1192,7 @@ function EmpireManager:ConsolidateBagStacksFor(id, onDone)
         maxStack = 1
     end
     local floor = self:RestockFloorTarget(id, "bags") or 0
-    local isReagent = select(17, C_Item.GetItemInfo(id)) and true or false
+    local isReagent = self:ItemFitsBag(id, 5)
     local function firstEmptyReagentSlot()
         local n = C_Container.GetContainerNumSlots(5) or 0
         for slot = 1, n do
@@ -1203,9 +1202,23 @@ function EmpireManager:ConsolidateBagStacksFor(id, onDone)
         end
         return nil
     end
+    -- Guard: a move the game refused leaves the stacks as they were. Same
+    -- layout as before the last move = stop, instead of retrying forever.
+    local lastSig
     local function step()
         local reagents, normals = {}, {}
-        for _, s in ipairs(FindBagStacks(id)) do
+        local stacks = FindBagStacks(id)
+        local parts = {}
+        for _, s in ipairs(stacks) do
+            parts[#parts + 1] = s.bag .. ":" .. s.slot .. ":" .. s.count
+        end
+        local sig = table.concat(parts, ",")
+        if sig == lastSig then
+            onDone()
+            return
+        end
+        lastSig = sig
+        for _, s in ipairs(stacks) do
             if s.count < maxStack and (floor <= 0 or s.count ~= floor) then
                 if s.bag == 5 then
                     reagents[#reagents + 1] = s

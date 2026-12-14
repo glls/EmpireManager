@@ -349,32 +349,27 @@ local function CheckBagsFull()
     end
 end
 
--- Find a free bag slot to drop an item into.
--- If itemID is a crafting reagent, tries the reagent bag (5) first.
--- Otherwise searches bags 0-4. Returns bag, slot or nil.
+-- Find a free bag slot to drop an item into: bag 5 first (retail reagent bag,
+-- Forever special bag) when the item fits it, then bags 0-4, skipping special
+-- bags the item does not fit (ItemFitsBag). Returns bag, slot or nil.
 local function FindFreeBagSlotForItem(itemID)
-    -- Try reagent bag (5) first if the item is a crafting reagent
-    if itemID then
-        local isCraftingReagent = select(17, C_Item.GetItemInfo(itemID))
-        if isCraftingReagent then
-            local reagentSlots = C_Container.GetContainerNumSlots(5) or 0
-            for slot = 1, reagentSlots do
-                if not C_Container.GetContainerItemInfo(5, slot) then
-                    return 5, slot
+    for _, bag in ipairs({ 5, 0, 1, 2, 3, 4 }) do
+        if (bag ~= 5 or itemID) and EmpireManager:ItemFitsBag(itemID, bag) then
+            local numSlots = C_Container.GetContainerNumSlots(bag) or 0
+            for slot = 1, numSlots do
+                if not C_Container.GetContainerItemInfo(bag, slot) then
+                    return bag, slot
                 end
             end
         end
     end
-    -- Fall back to regular bags
-    for bag = 0, 4 do
-        local numSlots = C_Container.GetContainerNumSlots(bag) or 0
-        for slot = 1, numSlots do
-            if not C_Container.GetContainerItemInfo(bag, slot) then
-                return bag, slot
-            end
-        end
-    end
     return nil, nil
+end
+
+-- Whether a move context's container takes `itemID` (contexts without ItemFits,
+-- like the guild bank, take anything).
+local function CtxFits(ctx, itemID, addr)
+    return not ctx.ItemFits or ctx.ItemFits(itemID, addr)
 end
 
 -------------------------------------------------------------------------------
@@ -3863,7 +3858,7 @@ function EmpireManager:PrepMailFloors(flooredIDs, onDone)
                 end
                 local fb, fs
                 for _, bag in ipairs(order) do
-                    local n = C_Container.GetContainerNumSlots(bag) or 0
+                    local n = self:ItemFitsBag(id, bag) and C_Container.GetContainerNumSlots(bag) or 0
                     for slot = 1, n do
                         if not C_Container.GetContainerItemInfo(bag, slot) then
                             fb, fs = bag, slot
@@ -4582,7 +4577,7 @@ function EmpireManager:BankTriageStashAfterRestack(gen)
     -- Uses the move context to read items (works for guild bank too).
     local function FindDestSlot(ctx, destAddr, itemID, allocated, send)
         local numSlots = ctx.GetNumSlots(destAddr)
-        if not numSlots or numSlots == 0 then
+        if not numSlots or numSlots == 0 or not CtxFits(ctx, itemID, destAddr) then
             return nil
         end
         local aSlots = allocated[destAddr] or {}
@@ -5745,7 +5740,7 @@ function EmpireManager:ReorganizeBankItems()
                         break
                     end
                     local numSlots = ctx.GetNumSlots(destAddr)
-                    if numSlots and numSlots > 0 then
+                    if numSlots and numSlots > 0 and CtxFits(ctx, c.itemID, destAddr) then
                         local aSlots = allocated[destAddr] or {}
                         for slot = 1, numSlots do
                             if not aSlots[slot] and not ctx.GetItemInfo(destAddr, slot) then
@@ -5773,14 +5768,19 @@ function EmpireManager:ReorganizeBankItems()
                             break
                         end
                         local numSlots = ctx.GetNumSlots(destAddr)
-                        if numSlots and numSlots > 0 then
+                        if numSlots and numSlots > 0 and CtxFits(ctx, c.itemID, destAddr) then
                             local aSlots = allocated[destAddr] or {}
                             for slot = 1, numSlots do
                                 if not aSlots[slot] then
                                     local destInfo = ctx.GetItemInfo(destAddr, slot)
                                     -- Only swap if dest slot has a different item
-                                    -- (avoid swapping with itself or same itemID in same addr)
-                                    if destInfo and not (destAddr == c.srcAddr and slot == c.srcSlot) then
+                                    -- (avoid swapping with itself or same itemID in same addr).
+                                    -- The displaced item goes to the source: it must fit there.
+                                    if
+                                        destInfo
+                                        and not (destAddr == c.srcAddr and slot == c.srcSlot)
+                                        and CtxFits(ctx, destInfo.itemID, c.srcAddr)
+                                    then
                                         queue1[#queue1 + 1] = {
                                             srcAddr = c.srcAddr,
                                             srcSlot = c.srcSlot,

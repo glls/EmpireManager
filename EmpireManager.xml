@@ -796,6 +796,17 @@
             </Frame>
 
             <!-- ========================================================== -->
+            <!-- Page: Guild (Forever, filled by the EmpireManager_Guild     -->
+            <!-- module; its tab stays hidden until the module registers)   -->
+            <!-- ========================================================== -->
+            <Frame parentKey="GuildPage" parentArray="Pages" hidden="true">
+                <Anchors>
+                    <Anchor point="TOPLEFT" x="4" y="-70"/>
+                    <Anchor point="BOTTOMRIGHT" x="-6" y="5"/>
+                </Anchors>
+            </Frame>
+
+            <!-- ========================================================== -->
             <!-- Page: World Quests (same layout as the Map page)           -->
             <!-- ========================================================== -->
             <Frame parentKey="WQPage" parentArray="Pages" hidden="true">

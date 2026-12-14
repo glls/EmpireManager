@@ -1,0 +1,24 @@
+## Interface: 16001
+## Title: EmpireManager: Guild
+## Notes: Guild roster, events and crafts for EmpireManager.
+## Author: l0neshad0w
+## IconTexture: Interface\AddOns\EmpireManager\textures\logo256
+## Version: 2.1.0-alpha1
+## Dependencies: EmpireManager
+## LoadOnDemand: 1
+## Group: EmpireManager
+## SavedVariables: EmpireManagerGuildDB
+
+embeds.xml
+Guild.lua
+Events.lua
+Crafts.lua
+Roster.lua
+Calendar.lua
+Page.lua
+Guild.xml
+Panels.lua
+CraftsPanel.lua
+RosterPanel.lua
+Reminders.lua
+Sync.lua

@@ -1,0 +1,10 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.blizzard.com/wow/ui/ ..\FrameXML\UI.xsd">
+
+    <!-- LibStub, CallbackHandler and the other Ace3 libs come from EmpireManager (Dependencies). -->
+    <!-- Ace3 r1403. AceComm-3.0.xml loads its own ChatThrottleLib.lua. -->
+    <Include file="Libs\AceComm-3.0\AceComm-3.0.xml"/>
+    <!-- LibSerialize 1.2.3 (MINOR 7), LibDeflate 1.0.2 (MINOR 3). -->
+    <Script file="Libs\LibSerialize\LibSerialize.lua"/>
+    <Script file="Libs\LibDeflate\LibDeflate.lua"/>
+
+</Ui>

@@ -606,6 +606,20 @@ function EMBottomTabMixin:SetTabHeight() end
 EMTopTabArtMixin = {}
 function EMTopTabArtMixin:SetTabHeight() end
 
+--- Called by a load-on-demand module (EmpireManager_Guild) to fill a tab the
+--- main window reserved in OnLoad: stores the page mixin for the lazy init on
+--- first click, then shows the tab.
+function EmpireManager:RegisterDashboardPage(key, mixin)
+    local frame = EmpireManagerFrame
+    local info = frame and frame.nativePages and frame.nativePages[key]
+    local tabID = frame and frame.tabIDs and frame.tabIDs[key]
+    if not info or not tabID then
+        return
+    end
+    info.mixin = mixin
+    frame.TabSystem:SetTabShown(tabID, true)
+end
+
 -------------------------------------------------------------------------------
 -- Main Frame Mixin (applied to EmpireManagerFrame via XML)
 -------------------------------------------------------------------------------
@@ -631,6 +645,12 @@ function EmpireManagerFrameMixin:OnLoad()
     self.tabIDs.storage = self:AddNamedTab("Storage", self.StoragePage)
     self.tabIDs.restock = self:AddNamedTab("Restock", self.RestockPage)
     self.tabIDs.roster = self:AddNamedTab("Roster", self.RosterPage)
+    -- Guild: reserved here because tabs only append; hidden until the
+    -- EmpireManager_Guild module calls RegisterDashboardPage.
+    if EmpireManager.IS_FOREVER then
+        self.tabIDs.guild = self:AddNamedTab("Guild", self.GuildPage)
+        self.TabSystem:SetTabShown(self.tabIDs.guild, false)
+    end
     -- World Quests: retail content only (Forever has none).
     if EmpireManager.HAS_RETAIL_CONTENT then
         self.tabIDs.wq = self:AddNamedTab("World Quests", self.WQPage)
@@ -685,6 +705,10 @@ function EmpireManagerFrameMixin:OnLoad()
             "Use the up/down arrows to reorder priority. Higher rules top up first.",
             "Ctrl-click an arrow to move 5 positions.",
             "Shift-click to jump to the next rule of the same profession.",
+        },
+        guild = {
+            "Guild",
+            "Your guild's roster, events and crafts.",
         },
         wq = {
             "World Quests",
@@ -750,6 +774,11 @@ function EmpireManagerFrameMixin:OnLoad()
         if not entry then
             return nil
         end
+        -- A page with its own sub-tab help (the Guild module's page) supplies it.
+        local native = self.nativePages and self.nativePages[tabKey]
+        if native and native.page.GetHelpLines then
+            return native.page:GetHelpLines() or entry
+        end
         -- Sub-tab table: roster has Info/Banks/Professions/Categories/Roles
         if tabKey == "roster" and self.RosterPage and self.RosterPage._tabNames then
             local idx = self.RosterPage._selectedTab or 1
@@ -797,13 +826,19 @@ function EmpireManagerFrameMixin:OnLoad()
         map = { page = self.MapPage, mixin = EMMapPageMixin },
         wq = { page = self.WQPage, mixin = EMWQPageMixin },
         roster = { page = self.RosterPage, mixin = EMRosterPageMixin },
+        -- mixin set by RegisterDashboardPage when the module loads
+        guild = { page = self.GuildPage },
     }
+    self.nativePages = nativePages
     for tabKey, info in pairs(nativePages) do
         -- A tab this client doesn't have (World Quests on Forever) has no ID.
         if self.tabIDs[tabKey] then
             self:SetTabCallback(self.tabIDs[tabKey], function()
                 EmpireManager.activeTab = tabKey
                 local page = info.page
+                if not info.mixin then
+                    return
+                end
                 if not page._nativeInit then
                     Mixin(page, info.mixin)
                     page:OnLoad()

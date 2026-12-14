@@ -1,3 +1,8 @@
 manual-changelog:
   filename: .release-changelog.md
   markup-type: markdown
+
+package-as: EmpireManager
+
+move-folders:
+  EmpireManager/EmpireManager_Guild: EmpireManager_Guild

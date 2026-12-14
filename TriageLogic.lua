@@ -227,6 +227,10 @@ MoveContexts.charbank = {
     IsItemAllowedInBank = function(_srcBag, _srcSlot)
         return true -- no restrictions for character bank
     end,
+    -- Forever bank bag slots can hold special bags (ItemFitsBag).
+    ItemFits = function(itemID, container)
+        return EmpireManager:ItemFitsBag(itemID, container)
+    end,
     -- Containers come from BANK_LAYOUT (retail tabs 1-6 = 6-11, Forever 1-9 = 6-14).
     -- ResolveAddress returns nil for a tab this client doesn't have.
     ResolveAddress = function(tabNum)
@@ -258,6 +262,9 @@ MoveContexts.warbandbank = {
     end,
     SplitItem = function(container, slot, qty)
         C_Container.SplitContainerItem(container, slot, qty)
+    end,
+    ItemFits = function(itemID, container)
+        return EmpireManager:ItemFitsBag(itemID, container)
     end,
     IsItemAllowedInBank = function(srcBag, srcSlot)
         local loc = ItemLocation:CreateFromBagAndSlot(srcBag, srcSlot)
