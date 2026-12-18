@@ -1,3 +1,10 @@
+-- ----------------------------------------------------------------------------
+--                                   EmpireManager
+--                              https://wow.cyberpunk.gr
+--                (c) by George Litos (l0neshad0w),  All Rights Reserved
+--                   For detailed license information check LICENSE.md
+-- ----------------------------------------------------------------------------
+
 -- Restock.lua - Bank Restock engine.
 --
 -- Par-level top-up: on bank open, keep a floor of specific items in a chosen bank
@@ -50,20 +57,25 @@ end
 -- `itemID`, ordered partials-first (top up existing stacks before opening fresh
 -- slots), then empty slots. Each entry carries `room` = how many more units it can
 -- take, so the caller can assign multiple deposits to one slot and decrement as it
--- goes. Built once per deposit pass, avoiding a full bank rescan per bag stack.
+-- goes, and `empty` for a slot that held nothing (ClaimEmptySlot). Built once per
+-- deposit pass, avoiding a full bank rescan per bag stack.
+-- Empty slots in a special bag the item fits come before the other empties.
 local function BuildDestSlots(ctx, itemID)
     local maxStack = (select(8, C_Item.GetItemInfo(itemID))) or 1
     if maxStack < 1 then
         maxStack = 1
     end
-    local partials, empties = {}, {}
+    local partials, specials, empties = {}, {}, {}
     local first, last = ctx.ContainerRange()
     for container = first, last do
-        local numSlots = ctx.GetNumSlots(container)
+        -- A special bag in a bank bag slot takes only matching items (ItemFitsBag).
+        local numSlots = (not ctx.ItemFits or ctx.ItemFits(itemID, container)) and ctx.GetNumSlots(container) or 0
+        local into = (numSlots > 0 and ctx.ItemFits and EmpireManager:IsSpecialBagFor(itemID, container)) and specials
+            or empties
         for slot = 1, numSlots do
             local info = ctx.GetItemInfo(container, slot)
             if not info then
-                empties[#empties + 1] = { container = container, slot = slot, room = maxStack }
+                into[#into + 1] = { container = container, slot = slot, room = maxStack, empty = true }
             elseif info.itemID == itemID then
                 local room = maxStack - (info.stackCount or 1)
                 if room > 0 then
@@ -72,7 +84,10 @@ local function BuildDestSlots(ctx, itemID)
             end
         end
     end
-    -- Empties append after partials (both entry tables share the same shape).
+    -- Empties append after partials (all entry tables share the same shape).
+    for i = 1, #specials do
+        partials[#partials + 1] = specials[i]
+    end
     for i = 1, #empties do
         partials[#partials + 1] = empties[i]
     end
@@ -93,6 +108,52 @@ local function ClaimDestSlot(slots, want)
         end
     end
     return nil
+end
+
+-- Claim the first still-empty slot (list order, so special bags first) for a whole
+-- stack of `count`. Returns container, slot, count, or nil when none is left.
+local function ClaimEmptySlot(slots, count)
+    for _, s in ipairs(slots) do
+        if s.empty and s.room >= count then
+            s.empty = false
+            s.room = s.room - count
+            return s.container, s.slot, count
+        end
+    end
+    return nil
+end
+
+-- Which source stacks to move for `need` units, with the fewest splits: whole
+-- stacks, largest first, each while it fits in what is still needed; then the
+-- remainder split off the smallest stack left (smaller than every stack left, so
+-- one split). Returns { {stack, amount}, ... }; the sum never exceeds `need`.
+local function PlanSourceStacks(stacks, need)
+    local order = {}
+    for i, st in ipairs(stacks) do
+        order[i] = { st = st, i = i }
+    end
+    table.sort(order, function(a, b)
+        if a.st.count ~= b.st.count then
+            return a.st.count > b.st.count
+        end
+        return a.i < b.i
+    end)
+    local plan, left, rest = {}, need, nil
+    for _, o in ipairs(order) do
+        if left <= 0 then
+            break
+        end
+        if o.st.count <= left then
+            plan[#plan + 1] = { stack = o.st, amount = o.st.count }
+            left = left - o.st.count
+        else
+            rest = o.st -- descending order: the last one skipped is the smallest
+        end
+    end
+    if left > 0 and rest then
+        plan[#plan + 1] = { stack = rest, amount = left }
+    end
+    return plan
 end
 
 -- Which banks can supply a `dest = "bags"` floor right now, in priority order.
@@ -116,9 +177,8 @@ local function SourceOrderFor(self)
     return { "charbank", "warbandbank" }
 end
 
--- All slots in an open bank holding `itemID`, smallest stack first so a floor is
--- filled from the most fragmented stack and whole stacks are left intact where
--- possible. Returns { {container, slot, count}, ... }.
+-- All slots in an open bank holding `itemID`, smallest stack first (stable order;
+-- PlanSourceStacks picks which ones move). Returns { {container, slot, count}, ... }.
 local function FindBankStacks(ctx, itemID)
     local stacks = {}
     local first, last = ctx.ContainerRange()
@@ -144,23 +204,23 @@ local function FindBankStacks(ctx, itemID)
 end
 
 -- Free bag slots that can receive `itemID`, partials first (top up an existing
--- stack before consuming an empty slot), then empties. Same shape/semantics as
--- BuildDestSlots, but over bags 0-5. Reagent-bag placement: a crafting reagent
--- may use bag 5, anything else may not.
+-- stack before consuming an empty slot), then empties in special bags the item
+-- fits (mining bag, retail reagent bag), then other empties. Same shape/semantics
+-- as BuildDestSlots, but over bags 0-5, each only when the item fits it (ItemFitsBag).
 local function BuildBagDestSlots(itemID)
     local maxStack = (select(8, C_Item.GetItemInfo(itemID))) or 1
     if maxStack < 1 then
         maxStack = 1
     end
-    local isReagent = select(17, C_Item.GetItemInfo(itemID)) and true or false
-    local partials, empties = {}, {}
+    local partials, specials, empties = {}, {}, {}
     for bag = 0, 5 do
-        if bag ~= 5 or isReagent then
+        if EmpireManager:ItemFitsBag(itemID, bag) then
+            local into = EmpireManager:IsSpecialBagFor(itemID, bag) and specials or empties
             local numSlots = C_Container.GetContainerNumSlots(bag) or 0
             for slot = 1, numSlots do
                 local info = C_Container.GetContainerItemInfo(bag, slot)
                 if not info then
-                    empties[#empties + 1] = { container = bag, slot = slot, room = maxStack }
+                    into[#into + 1] = { container = bag, slot = slot, room = maxStack, empty = true }
                 elseif info.itemID == itemID then
                     local room = maxStack - (info.stackCount or 1)
                     if room > 0 then
@@ -169,6 +229,9 @@ local function BuildBagDestSlots(itemID)
                 end
             end
         end
+    end
+    for i = 1, #specials do
+        partials[#partials + 1] = specials[i]
     end
     for i = 1, #empties do
         partials[#partials + 1] = empties[i]
@@ -397,12 +460,13 @@ function EmpireManager:ExecuteRestockPlan(plan, onDone)
     -- pairs it fired (0 = nothing could be placed this pass). Verified afterward by
     -- re-counting bags, so the return is best-effort intent, not confirmed success.
     --
-    -- A single bag stack fans out across as many dest slots as needed: ClaimDestSlot
-    -- grants only what one slot can actually hold, so a 200-stack can fill a partial
-    -- (room 5) and then spill into empty slots. Each placement moves a whole stack
-    -- only when it exactly equals both the remaining need AND the slot's granted room;
-    -- otherwise it splits off exactly the granted amount so the floor is hit precisely
-    -- and no slot overflows. `maxMoves` bounds the WoW rate-limited APIs per pass.
+    -- PlanSourceStacks picks the stacks: whole ones first, each into an empty slot
+    -- (ClaimEmptySlot, special bags first), then one split for the remainder, which
+    -- tops up a partial first (ClaimDestSlot). With no empty slot left, a whole stack
+    -- fans out across partials like the remainder: ClaimDestSlot grants only what one
+    -- slot can hold, so the floor is hit precisely and no slot overflows. A placement
+    -- moves the stack whole when the slot takes all of it, otherwise it splits off
+    -- exactly the granted amount. `maxMoves` bounds the WoW rate-limited APIs per pass.
     local function depositItem(item, destSlots, maxMoves)
         if not bankOpenFor(item) then
             return 0, nil
@@ -430,46 +494,57 @@ function EmpireManager:ExecuteRestockPlan(plan, onDone)
         -- regardless of destination type (the guild context's SplitItem targets a
         -- guild-tab source and would be wrong here). Only the destination PLACE uses
         -- ctx.PickupItem.
+        local allowed = {}
         for _, st in ipairs(FindBagStacks(item.itemID)) do
+            if item.ctx.IsItemAllowedInBank(st.bag, st.slot) then
+                allowed[#allowed + 1] = st
+            end
+        end
+        for _, pick in ipairs(PlanSourceStacks(allowed, need)) do
             if need <= 0 then
                 break
             end
-            if item.ctx.IsItemAllowedInBank(st.bag, st.slot) then
-                -- One bag stack may fan across several dest slots. `remaining` tracks
-                -- how much of this stack is still to place.
-                local remaining = math.min(need, st.count)
-                while remaining > 0 and not (maxMoves > 0 and moves >= maxMoves) do
-                    local destC, destS, granted = ClaimDestSlot(destSlots, remaining)
-                    if not destC then
-                        -- No dest slot has room left; bank is full for this item.
-                        return moves, lastTab
-                    end
-                    if granted >= st.count then
-                        -- The bag stack fits entirely here: move it whole. `granted`
-                        -- equals `remaining` here, so the while loop exits after this.
-                        C_Container.PickupContainerItem(st.bag, st.slot)
-                    else
-                        -- Split off exactly `granted` so the floor is hit precisely and
-                        -- the destination slot never overflows.
-                        C_Container.SplitContainerItem(st.bag, st.slot, granted)
-                    end
-                    -- Confirm the cursor actually holds the item before placing.
-                    -- A pickup or split can fail silently (locked slot, item still in
-                    -- flight); placing nothing and counting a move inflates the
-                    -- result and hides the failure. The withdraw path has always
-                    -- done this.
-                    if GetCursorInfo() ~= "item" then
-                        ClearCursor()
-                        return moves, lastTab
-                    end
-                    item.ctx.PickupItem(destC, destS)
-                    ClearCursor()
-                    lastTab = destC
-                    depositedThisRun[DepositKey(item)] = (depositedThisRun[DepositKey(item)] or 0) + granted
-                    need = need - granted
-                    remaining = remaining - granted
-                    moves = moves + 1
+            local st = pick.stack
+            -- One bag stack may fan across several dest slots. `remaining` tracks
+            -- how much of this stack is still to place.
+            local remaining = math.min(need, pick.amount)
+            while remaining > 0 and not (maxMoves > 0 and moves >= maxMoves) do
+                local destC, destS, granted
+                if remaining == st.count then
+                    destC, destS, granted = ClaimEmptySlot(destSlots, remaining)
                 end
+                if not destC then
+                    destC, destS, granted = ClaimDestSlot(destSlots, remaining)
+                end
+                if not destC then
+                    -- No dest slot has room left; bank is full for this item.
+                    return moves, lastTab
+                end
+                if granted >= st.count then
+                    -- The bag stack fits entirely here: move it whole. `granted`
+                    -- equals `remaining` here, so the while loop exits after this.
+                    C_Container.PickupContainerItem(st.bag, st.slot)
+                else
+                    -- Split off exactly `granted` so the floor is hit precisely and
+                    -- the destination slot never overflows.
+                    C_Container.SplitContainerItem(st.bag, st.slot, granted)
+                end
+                -- Confirm the cursor actually holds the item before placing.
+                -- A pickup or split can fail silently (locked slot, item still in
+                -- flight); placing nothing and counting a move inflates the
+                -- result and hides the failure. The withdraw path has always
+                -- done this.
+                if GetCursorInfo() ~= "item" then
+                    ClearCursor()
+                    return moves, lastTab
+                end
+                item.ctx.PickupItem(destC, destS)
+                ClearCursor()
+                lastTab = destC
+                depositedThisRun[DepositKey(item)] = (depositedThisRun[DepositKey(item)] or 0) + granted
+                need = need - granted
+                remaining = remaining - granted
+                moves = moves + 1
             end
         end
         return moves, lastTab
@@ -508,13 +583,21 @@ function EmpireManager:ExecuteRestockPlan(plan, onDone)
         local moves = 0
         local lastTab
         local isGuild = (item.srcType == "guildbank")
-        for _, st in ipairs(FindBankStacks(item.ctx, item.itemID)) do
+        for _, pick in ipairs(PlanSourceStacks(FindBankStacks(item.ctx, item.itemID), need)) do
             if need <= 0 then
                 break
             end
-            local remaining = math.min(need, st.count)
+            local st = pick.stack
+            local remaining = math.min(need, pick.amount)
             while remaining > 0 and not (maxMoves > 0 and moves >= maxMoves) do
-                local destBag, destSlot, granted = ClaimDestSlot(bagSlots, remaining)
+                -- Whole stack: an empty slot (special bags first); else top up / spill.
+                local destBag, destSlot, granted
+                if remaining == st.count then
+                    destBag, destSlot, granted = ClaimEmptySlot(bagSlots, remaining)
+                end
+                if not destBag then
+                    destBag, destSlot, granted = ClaimDestSlot(bagSlots, remaining)
+                end
                 if not destBag then
                     -- Bags are full for this item; report what we could not take.
                     return moves, lastTab
@@ -1193,7 +1276,7 @@ function EmpireManager:ConsolidateBagStacksFor(id, onDone)
         maxStack = 1
     end
     local floor = self:RestockFloorTarget(id, "bags") or 0
-    local isReagent = select(17, C_Item.GetItemInfo(id)) and true or false
+    local isReagent = self:ItemFitsBag(id, 5)
     local function firstEmptyReagentSlot()
         local n = C_Container.GetContainerNumSlots(5) or 0
         for slot = 1, n do
@@ -1203,9 +1286,23 @@ function EmpireManager:ConsolidateBagStacksFor(id, onDone)
         end
         return nil
     end
+    -- Guard: a move the game refused leaves the stacks as they were. Same
+    -- layout as before the last move = stop, instead of retrying forever.
+    local lastSig
     local function step()
         local reagents, normals = {}, {}
-        for _, s in ipairs(FindBagStacks(id)) do
+        local stacks = FindBagStacks(id)
+        local parts = {}
+        for _, s in ipairs(stacks) do
+            parts[#parts + 1] = s.bag .. ":" .. s.slot .. ":" .. s.count
+        end
+        local sig = table.concat(parts, ",")
+        if sig == lastSig then
+            onDone()
+            return
+        end
+        lastSig = sig
+        for _, s in ipairs(stacks) do
             if s.count < maxStack and (floor <= 0 or s.count ~= floor) then
                 if s.bag == 5 then
                     reagents[#reagents + 1] = s

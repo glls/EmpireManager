@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.0.2] - 2026-12-18
+
+### Changed
+
+- **Restock moves whole stacks** when it takes items out of the bank or deposits them, and splits a stack only to hit the exact amount. Before, a mix of full and partial stacks was split and refilled along the way.
+
+### Fixed
+
+- **Special bags (herb, mining, soul bags...) get only the items they can hold, and get them first.** Restock, Triage and bank moves put ore into your mining bag before your other bags and no longer try to put other items into it, in your bags and (Forever) your bank bags.
+- (Retail) **Restock fills your reagent bag before your other bags** when it takes crafting reagents out of the bank.
+- (Forever) **Restock no longer repeats an error about once a second when a soul bag or profession bag sits in the reagent bag slot.** It kept trying to merge a reagent stack into that bag.
+
 ## [2.0.1] - 2026-12-03
 
 ### Fixed

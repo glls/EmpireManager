@@ -1,3 +1,10 @@
+-- ----------------------------------------------------------------------------
+--                                   EmpireManager
+--                              https://wow.cyberpunk.gr
+--                (c) by George Litos (l0neshad0w),  All Rights Reserved
+--                   For detailed license information check LICENSE.md
+-- ----------------------------------------------------------------------------
+
 -- GroupMover.lua - route a selected TSM Group through the triage list.
 --
 -- No move engine here: claiming items in classification lets the existing triage

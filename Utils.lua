@@ -384,6 +384,36 @@ function EmpireManager:PropagateGuildRealmToRules(guildName, guildRealm)
     end
 end
 
+-- Whether `itemID` may go into bag or bank container `container`. Retail bag 5
+-- is the reagent bag: crafting reagents only (its family reads 0, and a reagent
+-- bag fits nowhere else; user, 2026-12-07). Anywhere else a family of 0 is a
+-- normal bag; a non-zero family is a special bag (soul, mining, herb...) that
+-- takes only items of a matching family. Forever special bags fit bag slots 1-4,
+-- the reagent slot and bank bag slots (user, 2026-12-07; mining bag measured as
+-- family 1024 in bag 4 and in bag 5).
+function EmpireManager:ItemFitsBag(itemID, container)
+    if container == 5 and not self.IS_FOREVER then
+        return itemID ~= nil and select(17, C_Item.GetItemInfo(itemID)) and true or false
+    end
+    local _, family = C_Container.GetContainerNumFreeSlots(container)
+    if not family or family == 0 then
+        return true
+    end
+    return itemID ~= nil and bit.band(C_Item.GetItemFamily(itemID) or 0, family) ~= 0
+end
+
+-- Whether `container` is a special bag that takes `itemID` (retail reagent bag
+-- for a reagent, a soul/mining/herb... bag for an item of its family). Slot
+-- pickers fill these before normal bags, so ore goes into the mining bag first.
+function EmpireManager:IsSpecialBagFor(itemID, container)
+    if container == 5 and not self.IS_FOREVER then
+        return self:ItemFitsBag(itemID, 5)
+    end
+    local _, family = C_Container.GetContainerNumFreeSlots(container)
+    return family ~= nil and family ~= 0 and itemID ~= nil
+        and bit.band(C_Item.GetItemFamily(itemID) or 0, family) ~= 0
+end
+
 -- Composite key for cap.guildbank and any other guild-keyed table. Guild names
 -- are not unique across realms (two "Vanguard" guilds on different realms are
 -- distinct), so the storage key must include realm. Returns nil if either
