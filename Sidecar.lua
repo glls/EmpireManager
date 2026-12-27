@@ -1456,101 +1456,104 @@ function EMSidecarMixin:BuildOptions(content, y, entry, guid, _isCurrentChar)
     end)
     y = y + 28
 
-    -- Sub-option: only keep latest-expansion mats in bags
-    bagMatLatestCB = self:Slot("bagMatLatestCB", "CheckButton", content, "UICheckButtonTemplate")
-    bagMatLatestCB:SetPoint("TOPLEFT", content, "TOPLEFT", 28, -y)
-    bagMatLatestCB:SetChecked(entry.keepOwnProfMatsInBagsLatestOnly == true)
-    local bagMatLatestEnabled = hasAnyProf and (entry.keepOwnProfMatsInBags == true)
-    bagMatLatestCB:SetEnabled(bagMatLatestEnabled)
-    bagMatLatestCB:SetMotionScriptsWhileDisabled(true)
-    bagMatLatestLabel = self:Text(content)
-    bagMatLatestLabel:SetPoint("LEFT", bagMatLatestCB, "RIGHT", 2, 0)
-    bagMatLatestLabel:SetText("Latest expansion only")
-    bagMatLatestLabel:SetTextColor(
-        bagMatLatestEnabled and 1 or 0.5,
-        bagMatLatestEnabled and 1 or 0.5,
-        bagMatLatestEnabled and 1 or 0.5
-    )
-    local function showBagMatLatestTip(anchor)
-        GameTooltip:SetOwner(anchor, "ANCHOR_CURSOR_RIGHT")
-        GameTooltip:AddLine("Keep latest-expansion mats only", 1, 0.82, 0)
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(
-            "When checked, only materials from the latest expansion are kept in bags. Older expansion materials route to storage as usual.",
-            1,
-            1,
-            1,
-            true
+    -- The next two options compare expansions. Forever has only one, so they are hidden there.
+    if EmpireManager.HAS_RETAIL_CONTENT then
+        -- Sub-option: only keep latest-expansion mats in bags
+        bagMatLatestCB = self:Slot("bagMatLatestCB", "CheckButton", content, "UICheckButtonTemplate")
+        bagMatLatestCB:SetPoint("TOPLEFT", content, "TOPLEFT", 28, -y)
+        bagMatLatestCB:SetChecked(entry.keepOwnProfMatsInBagsLatestOnly == true)
+        local bagMatLatestEnabled = hasAnyProf and (entry.keepOwnProfMatsInBags == true)
+        bagMatLatestCB:SetEnabled(bagMatLatestEnabled)
+        bagMatLatestCB:SetMotionScriptsWhileDisabled(true)
+        bagMatLatestLabel = self:Text(content)
+        bagMatLatestLabel:SetPoint("LEFT", bagMatLatestCB, "RIGHT", 2, 0)
+        bagMatLatestLabel:SetText("Latest expansion only")
+        bagMatLatestLabel:SetTextColor(
+            bagMatLatestEnabled and 1 or 0.5,
+            bagMatLatestEnabled and 1 or 0.5,
+            bagMatLatestEnabled and 1 or 0.5
         )
-        if not hasAnyProf then
+        local function showBagMatLatestTip(anchor)
+            GameTooltip:SetOwner(anchor, "ANCHOR_CURSOR_RIGHT")
+            GameTooltip:AddLine("Keep latest-expansion mats only", 1, 0.82, 0)
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("Requires Artisan or Gatherer role with at least one profession.", 1, 0.5, 0.5, true)
-        elseif not entry.keepOwnProfMatsInBags then
-            GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("Requires \"Keep Profession materials in Bags\" to be enabled.", 1, 0.5, 0.5, true)
+            GameTooltip:AddLine(
+                "When checked, only materials from the latest expansion are kept in bags. Older expansion materials route to storage as usual.",
+                1,
+                1,
+                1,
+                true
+            )
+            if not hasAnyProf then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine("Requires Artisan or Gatherer role with at least one profession.", 1, 0.5, 0.5, true)
+            elseif not entry.keepOwnProfMatsInBags then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine("Requires \"Keep Profession materials in Bags\" to be enabled.", 1, 0.5, 0.5, true)
+            end
+            GameTooltip:Show()
         end
-        GameTooltip:Show()
-    end
-    bagMatLatestCB:SetScript("OnEnter", function(btn)
-        showBagMatLatestTip(btn)
-    end)
-    bagMatLatestCB:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-    local bagMatLatestHit = self:Slot("bagMatLatestHit", "Frame", content)
-    bagMatLatestHit:SetAllPoints(bagMatLatestLabel)
-    bagMatLatestHit:SetScript("OnEnter", function(f)
-        showBagMatLatestTip(f)
-    end)
-    bagMatLatestHit:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-    WireLabelClick(bagMatLatestHit, bagMatLatestCB)
-    bagMatLatestCB:SetScript("OnClick", function(self)
-        entry.keepOwnProfMatsInBagsLatestOnly = self:GetChecked()
-        EmpireManager:OnTriageOptionChanged()
-    end)
-    y = y + 28
+        bagMatLatestCB:SetScript("OnEnter", function(btn)
+            showBagMatLatestTip(btn)
+        end)
+        bagMatLatestCB:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+        local bagMatLatestHit = self:Slot("bagMatLatestHit", "Frame", content)
+        bagMatLatestHit:SetAllPoints(bagMatLatestLabel)
+        bagMatLatestHit:SetScript("OnEnter", function(f)
+            showBagMatLatestTip(f)
+        end)
+        bagMatLatestHit:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+        WireLabelClick(bagMatLatestHit, bagMatLatestCB)
+        bagMatLatestCB:SetScript("OnClick", function(self)
+            entry.keepOwnProfMatsInBagsLatestOnly = self:GetChecked()
+            EmpireManager:OnTriageOptionChanged()
+        end)
+        y = y + 28
 
-    -- Stash Old Quest items to character bank
-    local questCB = self:Slot("questCB", "CheckButton", content, "UICheckButtonTemplate")
-    questCB:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -y)
-    questCB:SetChecked(entry.stashOldQuestItems == true)
-    local questLabel = self:Text(content)
-    questLabel:SetPoint("LEFT", questCB, "RIGHT", 2, 0)
-    questLabel:SetText("Stash Old Quest items in Character Bank")
-    local function showQuestTip(anchor)
-        GameTooltip:SetOwner(anchor, "ANCHOR_CURSOR_RIGHT")
-        GameTooltip:AddLine("Stash Old Quest items", 1, 0.82, 0)
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(
-            "When checked, Soulbound Quest items from previous expansions are routed to this character's Bank instead of cluttering bags.",
-            1,
-            1,
-            1,
-            true
-        )
-        GameTooltip:Show()
+        -- Stash Old Quest items to character bank
+        local questCB = self:Slot("questCB", "CheckButton", content, "UICheckButtonTemplate")
+        questCB:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -y)
+        questCB:SetChecked(entry.stashOldQuestItems == true)
+        local questLabel = self:Text(content)
+        questLabel:SetPoint("LEFT", questCB, "RIGHT", 2, 0)
+        questLabel:SetText("Stash Old Quest items in Character Bank")
+        local function showQuestTip(anchor)
+            GameTooltip:SetOwner(anchor, "ANCHOR_CURSOR_RIGHT")
+            GameTooltip:AddLine("Stash Old Quest items", 1, 0.82, 0)
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine(
+                "When checked, Soulbound Quest items from previous expansions are routed to this character's Bank instead of cluttering bags.",
+                1,
+                1,
+                1,
+                true
+            )
+            GameTooltip:Show()
+        end
+        local function hideQuestTip()
+            GameTooltip:Hide()
+        end
+        questCB:SetScript("OnEnter", function(btn)
+            showQuestTip(btn)
+        end)
+        questCB:SetScript("OnLeave", hideQuestTip)
+        local questHit = self:Slot("questHit", "Frame", content)
+        questHit:SetAllPoints(questLabel)
+        questHit:SetScript("OnEnter", function(f)
+            showQuestTip(f)
+        end)
+        questHit:SetScript("OnLeave", hideQuestTip)
+        WireLabelClick(questHit, questCB)
+        questCB:SetScript("OnClick", function(self)
+            entry.stashOldQuestItems = self:GetChecked()
+            EmpireManager:OnTriageOptionChanged()
+        end)
+        y = y + 28
     end
-    local function hideQuestTip()
-        GameTooltip:Hide()
-    end
-    questCB:SetScript("OnEnter", function(btn)
-        showQuestTip(btn)
-    end)
-    questCB:SetScript("OnLeave", hideQuestTip)
-    local questHit = self:Slot("questHit", "Frame", content)
-    questHit:SetAllPoints(questLabel)
-    questHit:SetScript("OnEnter", function(f)
-        showQuestTip(f)
-    end)
-    questHit:SetScript("OnLeave", hideQuestTip)
-    WireLabelClick(questHit, questCB)
-    questCB:SetScript("OnClick", function(self)
-        entry.stashOldQuestItems = self:GetChecked()
-        EmpireManager:OnTriageOptionChanged()
-    end)
-    y = y + 28
 
     -- Skip all Storage Rules for this character
     local skipCB = self:Slot("skipCB", "CheckButton", content, "UICheckButtonTemplate")

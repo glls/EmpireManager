@@ -1794,7 +1794,9 @@ end
 -- built above stay complete, so a label or icon lookup by key never comes back nil.
 --   Professions: Inscription, Jewelcrafting, Archaeology (not in classic).
 --   Role: Zookeeper (battle pets).
---   Categories: Equipment (Warbound), Lumber, Housing, Pets (battle pets).
+--   Categories: Equipment (Warbound), Lumber, Housing, Pets (battle pets);
+--   Equipment (Professions): tools are weapons there and its AH has no such category;
+--   PvP: ITEM_CATEGORY_MAP (TriageLogic.lua) lists only retail PvP items.
 -- The reverse on retail: First Aid (Forever only) is dropped from the lists.
 if not EmpireManager.HAS_RETAIL_CONTENT then
     local RETAIL_ONLY = {
@@ -1803,6 +1805,8 @@ if not EmpireManager.HAS_RETAIL_CONTENT then
         archaeology = true,
         zookeeper = true,
         equipment_boa = true,
+        equipment_prof = true,
+        pvp = true,
         lumber = true,
         housing = true,
         pets = true,

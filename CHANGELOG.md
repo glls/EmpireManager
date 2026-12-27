@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.0.3] - 2026-12-27
+
+This update only affects WoW Forever.
+
+### Changed
+
+- (Forever) **Each ruleset is now fully separate.** Normal, PvP, Roleplay and Hardcore characters can't mail each other, so each ruleset has its own characters, storage and Restock rules, Keep List, Vendor Whitelist, settings and statistics. You no longer see rules for characters on another ruleset, and those rules no longer get in the way of the ones you can use. Your existing data is split on your first login: characters and rules go to their own ruleset, settings and lists are copied to each ruleset you have characters on, and statistics stay with the ruleset you log into first.
+- (Forever) **Options that did nothing on Forever are hidden.** In the character panel's Options tab: "Latest expansion only" and "Stash Old Quest items in Character Bank", since Forever has one expansion. In storage rules, Roster > Categories and the Setup Wizard: the PvP and Equipment (Professions) categories, which matched only retail items. Storage rules you already have for them stay in the list. The PvPer role is still there.
+
 ## [2.0.2] - 2026-12-18
 
 ### Changed

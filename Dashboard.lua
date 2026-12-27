@@ -729,7 +729,7 @@ function EmpireManagerFrameMixin:OnLoad()
                 "Roster: Categories",
                 EmpireManager.HAS_RETAIL_CONTENT
                         and "Non-profession storage targets (Pets, PvP, Lumber, Housing, Equipment, Recipes, Consumables, Item Enhancements)."
-                    or "Non-profession storage targets (PvP, Equipment, Recipes, Consumables, Item Enhancements).",
+                    or "Non-profession storage targets (Equipment, Recipes, Consumables, Item Enhancements).",
                 " ",
                 "Each category shows its configured storage destinations.",
                 "The fill bar aggregates the total storage capacity across all destinations assigned to that category.",

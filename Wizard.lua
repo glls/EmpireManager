@@ -62,8 +62,8 @@ local STASH_CATEGORIES = {
     "firstaid", -- Forever only; dropped below on retail
 }
 
--- Forever: keep only categories that client lists (no Warbound equipment, battle
--- pets, lumber, housing or Archaeology there, see Utils.lua), and drop the Warband
+-- Forever: keep only categories that client lists (no Warbound or profession
+-- equipment, battle pets, PvP, lumber, housing or Archaeology there, see Utils.lua), and drop the Warband
 -- choice. Split by Expansion needs both a Warband bank and expansions, so it goes;
 -- the two shared-bank templates stay with Guild Bank (and Character Bank).
 do
@@ -89,7 +89,7 @@ do
                 t.desc = "Send everything to a single Guild Bank. Pick the Guild on the next screen."
             elseif t.key == "stash_gear_recipes" then
                 t.desc =
-                    "Send Equipment, Recipes, Consumables, Item Enhancements, PvP, Cooking, Fishing, and First Aid to a single shared Bank."
+                    "Send Equipment, Recipes, Consumables, Item Enhancements, Cooking, Fishing, and First Aid to a single shared Bank."
             end
         end
     end
@@ -1150,7 +1150,7 @@ function EMWizardMixin:RenderStep5()
         summaryText = string.format(
             EmpireManager.HAS_RETAIL_CONTENT
                     and "%s\nEquipment, Recipes, Consumables, Item Enhancements, Pets, PvP, Lumber, Housing, and the secondary Professions route to %s."
-                or "%s\nEquipment, Recipes, Consumables, Item Enhancements, PvP, and the secondary Professions route to %s.",
+                or "%s\nEquipment, Recipes, Consumables, Item Enhancements, and the secondary Professions route to %s.",
             headLine,
             destText
         )

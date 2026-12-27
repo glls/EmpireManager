@@ -225,27 +225,217 @@ local DB_DEFAULTS = {
     --   goldLow / goldHigh 0, warband gold auto-balance bounds (copper)
 }
 
-function EmpireManager:OnInitialize()
-    -- Regions share one saved file: the active one lives in `global`, others in `regions` (docs/CORE.md).
-    local sv = EmpireManagerDB or {}
-    EmpireManagerDB = sv
+-- Region part of the data set key (AceDB's scheme): "EU", "US", ...
+function EmpireManager:RegionKey()
     local regionName = GetCurrentRegionName()
     if regionName == "" then
         regionName = nil
     end
-    local region = ({ "US", "KR", "EU", "TW", "CN" })[GetCurrentRegion()] or regionName or "XX"
+    return ({ "US", "KR", "EU", "TW", "CN" })[GetCurrentRegion()] or regionName or "XX"
+end
+
+-- Key of the data set this character belongs to. Retail: the region. Forever: region
+-- and ruleset ("EU-Normal"), because rulesets are separate megaservers that share
+-- nothing: no mail, no guilds, no banks.
+function EmpireManager:DataSetKey()
+    local region = self:RegionKey()
+    local ruleset = self.IS_FOREVER and self:NormRealm(self:GetRulesetName()) or ""
+    return ruleset ~= "" and (region .. "-" .. ruleset) or region
+end
+
+-- Move the data set `key` into sv.global and park the one that was there.
+function EmpireManager:ActivateDataSet(sv, region, key)
+    -- No activeRegion: a file from before regions were split.
     local active = sv.activeRegion or region
-    if active ~= region then
-        sv.regions = sv.regions or {}
-        sv.regions[active] = sv.global
-        sv.global = sv.regions[region]
-        sv.regions[region] = nil
-        if not next(sv.regions) then
-            sv.regions = nil
+    if active ~= key then
+        local parked = sv.regions or {}
+        parked[active] = sv.global
+        -- Forever, data from before rulesets were split: one set for the whole region.
+        if key ~= region and parked[region] then
+            self:SplitByRuleset(parked, region, key)
+        end
+        sv.global = parked[key]
+        parked[key] = nil
+        sv.regions = next(parked) and parked or nil
+    end
+    sv.activeRegion = key
+    self.region = key
+end
+
+-- Rulesets by normalized name, as GetRulesetName reports them.
+local RULESET_KEYS = { Normal = true, PvP = true, Roleplay = true, RoleplayPvP = true, Hardcore = true }
+
+-- Settings and lists every ruleset starts with a copy of.
+local SHARED_ON_SPLIT = {
+    "options", "keepList", "vendorWhitelist", "charBlacklist", "guildBlacklist",
+    "minimapIcon", "wizardSeen", "wizardHintSeen", "schemaVersion",
+}
+
+-- One-time split of a region-wide Forever data set, parked[region], into one set per
+-- ruleset found in it. Characters go to their saved ruleset; rules and bank snapshots
+-- follow their character or guild; settings and "self" rules are copied to each.
+-- Whatever has no clear ruleset, and the statistics, stay in the current one
+-- (currentKey), so nothing is dropped.
+function EmpireManager:SplitByRuleset(parked, region, currentKey)
+    local old = parked[region]
+    local registry = old.registry or {}
+    local here = currentKey:sub(#region + 2)
+
+    local function known(realm)
+        local norm = self:NormRealm(realm)
+        return RULESET_KEYS[norm] and norm or nil
+    end
+    local function ofChar(guid)
+        local entry = guid and registry[guid]
+        return entry and known(entry.realm) or nil
+    end
+    -- Guild destination of a storage or restock rule: its realm, else its banker, else
+    -- the roster, unless that guild name exists on more than one ruleset.
+    local function ofGuild(rule)
+        local found = known(rule.realm) or ofChar(rule.char)
+        if found then
+            return found
+        end
+        for guid, entry in pairs(registry) do
+            local ruleset = entry.guild == rule.guild and ofChar(guid)
+            if ruleset then
+                if found and found ~= ruleset then
+                    return nil
+                end
+                found = ruleset
+            end
+        end
+        return found
+    end
+
+    -- Rulesets present in the data, plus the current one.
+    local sets = { [here] = {} }
+    for guid in pairs(registry) do
+        sets[ofChar(guid) or here] = {}
+    end
+    for _, listKey in ipairs({ "storageAssignments", "restockList" }) do
+        for _, rule in ipairs(old[listKey] or {}) do
+            local ruleset = (rule.type or rule.dest) == "guildbank" and ofGuild(rule)
+            if ruleset then
+                sets[ruleset] = {}
+            end
         end
     end
-    sv.activeRegion = region
-    self.region = region
+    -- A set that already exists (older addon version run in between) is never
+    -- overwritten: leave the old data parked as it is.
+    for ruleset in pairs(sets) do
+        if parked[region .. "-" .. ruleset] then
+            return
+        end
+    end
+
+    for _, set in pairs(sets) do
+        set.registry, set.storageAssignments, set.restockList, set.restockCounts = {}, {}, {}, {}
+        set.storageCapacity = { warbandbank = {}, guildbank = {}, charbank = {} }
+        for _, k in ipairs(SHARED_ON_SPLIT) do
+            local value = old[k]
+            if type(value) == "table" then
+                value = CopyTable(value)
+            end
+            set[k] = value
+        end
+    end
+    local function setOf(ruleset)
+        return sets[ruleset or here] or sets[here]
+    end
+
+    for guid, entry in pairs(registry) do
+        setOf(ofChar(guid)).registry[guid] = entry
+    end
+
+    for _, asn in ipairs(old.storageAssignments or {}) do
+        if asn.char == "self" and asn.type == "charbank" then
+            for _, set in pairs(sets) do
+                table.insert(set.storageAssignments, CopyTable(asn))
+            end
+        else
+            local ruleset
+            if asn.type == "guildbank" then
+                ruleset = ofGuild(asn)
+            else
+                ruleset = ofChar(asn.char)
+            end
+            table.insert(setOf(ruleset).storageAssignments, asn)
+        end
+    end
+
+    -- A restock rule can target several characters: each ruleset gets the rule with
+    -- its own characters.
+    for _, rule in ipairs(old.restockList or {}) do
+        local guids = rule.chars and #rule.chars > 0 and rule.chars or { rule.char }
+        if rule.dest == "guildbank" or #guids == 0 then
+            local ruleset = rule.dest == "guildbank" and ofGuild(rule) or nil
+            table.insert(setOf(ruleset).restockList, rule)
+        else
+            local copies = {}
+            local function addTo(set, guid)
+                if not copies[set] then
+                    copies[set] = CopyTable(rule)
+                    copies[set].char = nil
+                    copies[set].chars = {}
+                    table.insert(set.restockList, copies[set])
+                end
+                table.insert(copies[set].chars, guid)
+            end
+            for _, guid in ipairs(guids) do
+                if guid == "self" then
+                    for _, set in pairs(sets) do
+                        addTo(set, guid)
+                    end
+                else
+                    addTo(setOf(ofChar(guid)), guid)
+                end
+            end
+        end
+    end
+
+    -- Snapshots. Guild keys are "Guild-Ruleset" (GuildKey).
+    local function ofGuildKey(key)
+        return known(key:match("%-([^%-]+)$"))
+    end
+    local capacity = old.storageCapacity or {}
+    for guid, section in pairs(capacity.charbank or {}) do
+        setOf(ofChar(guid)).storageCapacity.charbank[guid] = section
+    end
+    for key, section in pairs(capacity.guildbank or {}) do
+        setOf(ofGuildKey(key)).storageCapacity.guildbank[key] = section
+    end
+    for destKey, tally in pairs(old.restockCounts or {}) do
+        local dest, id = destKey:match("^(%a+):(.+)$")
+        local ruleset
+        if dest == "guildbank" then
+            ruleset = ofGuildKey(id)
+        elseif dest then
+            ruleset = ofChar(id)
+        end
+        setOf(ruleset).restockCounts[destKey] = tally
+    end
+
+    -- Everything not split or copied above (statistics...) stays in the current ruleset.
+    for k, value in pairs(old) do
+        if sets[here][k] == nil then
+            sets[here][k] = value
+        end
+    end
+
+    parked[region] = nil
+    for ruleset, set in pairs(sets) do
+        parked[region .. "-" .. ruleset] = set
+    end
+end
+
+function EmpireManager:OnInitialize()
+    -- One saved file holds several standalone data sets (retail: one per region;
+    -- Forever: one per region and ruleset). The active one lives in `global`, the
+    -- others in `regions` (docs/CORE.md).
+    local sv = EmpireManagerDB or {}
+    EmpireManagerDB = sv
+    self:ActivateDataSet(sv, self:RegionKey(), self:DataSetKey())
 
     self.db = LibStub("AceDB-3.0"):New("EmpireManagerDB", DB_DEFAULTS)
 
@@ -1002,6 +1192,16 @@ function EmpireManager:OnEnable()
     self.playerGUID = guid -- cache for event handlers (never changes per session)
     local name = self:PlayerName() -- Forever: "Name Surname"
     local realm = self:PlayerRealm() -- Forever: ruleset ("Normal", "PvP", ...)
+
+    -- The data set was picked in OnInitialize. If the ruleset reads differently now,
+    -- the wrong one is loaded: write nothing into it.
+    if self:DataSetKey() ~= self.region then
+        self:ChatMsg(
+            string.format("Loaded data for %s but this Character is on %s. Type /reload.", self.region, self:DataSetKey()),
+            true
+        )
+        return
+    end
 
     -- Skip data collection if character is blacklisted
     if self.db.global.charBlacklist[guid] then

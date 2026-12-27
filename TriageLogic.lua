@@ -380,9 +380,10 @@ local storageCacheBuilt = false
 
 -- True if the keep-own-mat-in-bags rule should be skipped for this item due to
 -- the "latest expansion only" sub-option. Items without an expansionID (legacy
--- vanilla items) are always treated as "old".
+-- vanilla items) are always treated as "old". Never on Forever: one expansion, and
+-- the checkbox is hidden there, so a saved value could not be unticked.
 local function IsBlockedByLatestOnly(entry, item)
-    if not entry.keepOwnProfMatsInBagsLatestOnly then
+    if not EmpireManager.HAS_RETAIL_CONTENT or not entry.keepOwnProfMatsInBagsLatestOnly then
         return false
     end
     local latest = GetExpansionLevel and GetExpansionLevel() or 0
@@ -1403,7 +1404,10 @@ local function FindRecipientBy(addon, isWarbound, predicate)
         local isSelf = guid == addon.playerGUID or (currentName and e.name == currentName and e.realm == currentRealm)
         if not isSelf and predicate(e) then
             local eRealm = e.realm
-            if not currentRealm or not eRealm or eRealm == currentRealm then
+            -- Unknown realm counts as this one on retail; on Forever it may be another
+            -- ruleset, which can't get mail.
+            local unknownRealm = not currentRealm or not eRealm
+            if eRealm == currentRealm or (unknownRealm and not addon.IS_FOREVER) then
                 sameRealm = e
                 break
             elseif not anyRealm then
